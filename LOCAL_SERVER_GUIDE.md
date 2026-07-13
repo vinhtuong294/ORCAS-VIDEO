@@ -80,7 +80,7 @@ Check backend health:
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8000/healthz
-Invoke-RestMethod https://coexist-smuggling-cattle.ngrok-free.dev/healthz -Headers @{ "ngrok-skip-browser-warning" = "1" }
+Invoke-RestMethod https://your-domain.ngrok-free.dev/healthz -Headers @{ "ngrok-skip-browser-warning" = "1" }
 ```
 
 If only environment variables changed in `.env`, recreate the backend:
@@ -119,7 +119,7 @@ https://orcas-video.vercel.app
 Deploy from the Vercel project owner account. The production frontend must keep:
 
 ```text
-VITE_API_BASE=https://coexist-smuggling-cattle.ngrok-free.dev
+VITE_API_BASE=https://your-domain.ngrok-free.dev
 ```
 
 ## Auto Start After Windows Login
@@ -286,7 +286,7 @@ https://orcas-video.vercel.app
 Set this Vercel environment variable:
 
 ```text
-VITE_API_BASE=https://coexist-smuggling-cattle.ngrok-free.dev
+VITE_API_BASE=https://your-domain.ngrok-free.dev
 ```
 
 Replace this value if the backend public tunnel URL changes.
@@ -319,7 +319,7 @@ If you omit `-Domain`, ngrok will print the assigned public URL:
 For Vercel, set:
 
 ```text
-VITE_API_BASE=https://coexist-smuggling-cattle.ngrok-free.dev
+VITE_API_BASE=https://your-domain.ngrok-free.dev
 ```
 
 Backend CORS is configured with:

@@ -1,5 +1,5 @@
 param(
-    [string]$Domain = "https://coexist-smuggling-cattle.ngrok-free.dev",
+    [string]$Domain = "https://your-domain.ngrok-free.dev",
     [string]$TaskName = "OrcasVideoAutoStart"
 )
 

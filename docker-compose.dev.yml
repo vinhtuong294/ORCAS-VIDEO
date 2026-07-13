@@ -1,0 +1,39 @@
+name: orcas-video-dev
+
+services:
+  postgres:
+    container_name: orcas-postgres-dev
+
+  backend:
+    container_name: orcas-backend-dev
+    build:
+      context: ./backend
+      args:
+        REQUIREMENTS_FILE: requirements-dev.txt
+    environment:
+      CORS_ORIGINS: http://127.0.0.1:${FRONTEND_HOST_PORT:-5173},http://localhost:${FRONTEND_HOST_PORT:-5173}
+    volumes:
+      - ./backend:/app
+    command: >-
+      sh -c "python bootstrap_db.py &&
+      exec uvicorn app:app --host 0.0.0.0 --port 8000 --reload"
+
+  frontend:
+    image: node:22-alpine
+    container_name: orcas-frontend-dev
+    restart: unless-stopped
+    working_dir: /app
+    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0"
+    environment:
+      VITE_API_BASE: http://localhost:${BACKEND_HOST_PORT:-8000}
+      CHOKIDAR_USEPOLLING: "true"
+    ports:
+      - "${FRONTEND_HOST_PORT:-5173}:5173"
+    volumes:
+      - ./frontend:/app
+      - orcas_frontend_node_modules:/app/node_modules
+    depends_on:
+      - backend
+
+volumes:
+  orcas_frontend_node_modules:
