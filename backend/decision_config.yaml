@@ -1,0 +1,92 @@
+# =====================================================================
+# Cấu hình tầng quyết định & feature (SPEC mục 8)
+# ---------------------------------------------------------------------
+# TẤT CẢ ngưỡng nằm ở đây, KHÔNG hardcode trong code.
+# Đổi ngưỡng -> không cần sửa code, không cần train lại model.
+#
+# CẢNH BÁO: các ngưỡng phễu (VV_MIN, CTR_MIN, ...) hiện là GIÁ TRỊ
+# MẶC ĐỊNH hợp lý. Khi đã có dữ liệu thật, hãy hiệu chỉnh lại theo
+# percentile của phân phối thực tế (xem backend/train_eval.py) thay vì
+# đặt cảm tính.
+# =====================================================================
+
+# --- Ngưỡng xác suất model (đã calibrate) ---
+PUSH_TH: 0.25          # prob >= -> đủ mạnh để PUSH
+ITER_TH: 0.08          # prob >= -> còn tín hiệu, đáng theo dõi/iterate
+
+# --- Gate phơi nhiễm (exposure) thay cho "đếm video" thô ---
+# exposure = tổng product_impressions; nếu cột này NULL (dữ liệu cũ) thì
+# fallback sang tổng VV. Các ngưỡng dưới đã tinh chỉnh theo percentile thật:
+#   total_vv mỗi cụm: p75≈128, p90≈865, p95≈2930, p99≈16700
+MIN_EXPOSURE: 500      # exposure tối thiểu để KẾT LUẬN (~p85 VV)
+MIN_VIDEOS: 2          # số video tối thiểu (kết hợp với exposure ở B1)
+HIGH_EXPOSURE: 3000    # >= -> confidence = high (~p95 VV)
+
+# --- Giai đoạn test (stage "new") ---
+TEST_DAYS: 7           # số ngày còn coi là đang test
+TEST_MAX_VIDS: 6       # vượt mức này thì hết coi là test
+
+# --- Dừng ---
+STOP_MIN_VIDS: 6       # nhiều video mà prob thấp kéo dài -> STOP
+
+# --- Lọc độ tươi (freshness gate) — ẩn video cũ đã nguội, hiện lại khi bùng phát ---
+# Cụm có video đăng > STALE_DAYS ngày VÀ gần đây gần như không còn hoạt động
+# -> trạng thái "dormant" (ngủ đông) -> ẩn khỏi danh sách (vẫn còn trong DB).
+# Nếu gần đây bùng phát (1 video >= REVIVE_VV view/ngày HOẶC có đơn trở lại)
+# -> trạng thái "revived" -> hiện lại + đánh giá (gắn nhãn) lại bình thường.
+STALE_DAYS: 30          # video đăng cách mốc T > số ngày này -> coi là "cũ"
+RECENT_WINDOW_DAYS: 3   # cửa sổ "gần đây" (ngày) để đo hoạt động hiện tại
+DORMANT_MAX_VV: 150     # tổng VV trong cửa sổ gần đây (~50 view/ngày) <= mức này -> coi là "đã nguội"
+REVIVE_VV: 500          # 1 video đạt >= mức này view/ngày trong cửa sổ gần đây -> bùng phát
+
+# --- Ý định seller: còn đẩy hay đã bỏ ---
+# Không có video MỚI nào trong > NO_UPLOAD_DAYS ngày -> coi là "đã ngừng đẩy".
+# Áo chưa win + đã ngừng đẩy -> nhãn "Đã dừng đẩy" (bỏ gợi ý sửa, xếp cuối danh sách).
+NO_UPLOAD_DAYS: 3          # dừng > số ngày này -> xét tiếp
+UPLOAD_PAUSE_DAYS: 14      # dừng <= 14 ngày -> "Tốt · Chưa đẩy" (nên push lại)
+                           # dừng >  14 ngày -> "Ra đơn tự nhiên" (tự chạy, không cần action)
+
+# --- Điều chỉnh điểm theo độ tươi: TRỪ ngày bùng đã cũ khi tính score ---
+# Mục tiêu: score phản ánh hiệu suất HIỆN TẠI để hỗ trợ quyết định "có nên đẩy
+# TIẾP bây giờ không", thay vì bị 1 ngày viral cũ kéo cao mãi mãi.
+#   - Còn đang bùng (có ngày bùng trong cửa sổ gần đây) -> giữ nguyên, score cao.
+#   - Đã nguội (mọi ngày bùng đều cũ) -> BỎ các ngày bùng cũ, tính lại feature
+#     trên ngày bình thường -> score đúng với thực tế hiện tại.
+# Lưu ý: chỉ ảnh hưởng FEATURE đưa vào model (score). Cột hiển thị (Best VV,
+# Sold, Days) vẫn là lifetime thật.
+SPIKE_ADJUST:
+  ENABLED: true
+  SPIKE_MULT: 4.0        # ngày bùng = VV ngày của video >= SPIKE_MULT × trung vị VV ngày của chính video đó
+  MIN_BASELINE_VV: 50    # nền tối thiểu để tránh chia cho trung vị quá nhỏ (video VV thấp đều)
+  MIN_SCORE_ROWS: 2      # sau khi trừ ngày bùng còn < số dòng này -> không đủ dữ liệu, giữ lifetime
+
+# --- Ngưỡng đột phá / phễu (đã tinh chỉnh theo percentile dữ liệu thật) ---
+#   best_vv mỗi cụm: p90≈506, p95≈1420, p99≈10500
+#   ctr p75≈0.0096 p90≈0.033 ; finish p90≈0.054 ; ctor p90≈0.0165
+BREAKOUT_VV: 3000      # 1 video VV >= mức này coi là "đột phá" (giữa p95-p99)
+VV_MIN: 500            # best_video_vv dưới mức này -> nghẽn ở content (~p90)
+FINISH_MIN: 0.02       # video_finish_rate dưới mức này -> nghẽn ở content
+CTR_MIN: 0.01          # product_ctr (clicks/impressions, fallback CTR video) -> nghẽn ở product
+CTOR_MIN: 0.01         # ctor trễ (orders/clicks) dưới mức này -> nghẽn ở offer
+
+# --- Baseline theo kênh ---
+MIN_DAYS_FOR_BASELINE: 14   # đủ số ngày snapshot -> dùng baseline bản thân thay cohort
+BASELINE_WINDOW_DAYS: 14    # cửa sổ rolling tính baseline của kênh
+
+# --- Phân loại vòng đời (stage) ---
+STAGE:
+  new_max_days: 7             # days_active <= -> "new"
+  established_min_days: 14    # days_active >= ... VÀ exposure >= ... -> "established"
+  established_min_impr: 3000  # exposure (impressions hoặc fallback VV)
+
+# --- Cửa sổ target (nhãn y) — SPEC mục 4 ---
+TARGET:
+  horizon_days: 7    # T+1 .. T+horizon
+  min_items: 2       # bán thêm >= min_items trong cửa sổ -> y = 1
+
+# --- Câu lý do hiển thị theo điểm nghẽn (SPEC mục 6.2) ---
+REASON_BY_STAGE:
+  content: "Nghẽn ở CONTENT: sửa hook / 3 giây đầu / creative để tăng view & finish rate."
+  product: "Nghẽn ở PRODUCT: sửa product card / thumbnail / pinned CTA để tăng click."
+  offer:   "Nghẽn ở OFFER: sửa giá / reviews / bundle / trang PDP để tăng tỉ lệ chốt đơn."
+  scale:   "Phễu ổn ở mọi tầng -> đẩy mạnh (scale): nhân video, thêm creator/angle."

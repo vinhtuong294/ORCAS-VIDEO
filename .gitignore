@@ -1,0 +1,28 @@
+*.pyc
+node_modules/
+backend/.venv/
+*.log
+__pycache__/
+.venv/
+# Secrets — không commit
+.env
+*.env
+**/.env
+.env.*
+**/.env.*
+!.env.example
+!**/.env.example
+.runtime/
+.claude/
+
+# Local database backups/dumps
+backups/
+*.dump
+*.db
+*.sqlite
+*.sqlite3
+
+# Local imports and exported business data
+*.xlsx
+*.xls
+/test.py
