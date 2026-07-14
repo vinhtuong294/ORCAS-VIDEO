@@ -10,12 +10,9 @@ from services.cache import cached_json
 from services.anomaly_service import detect_anomalies, CONFIG, _DETECTORS
 from services.rbac_service import (
     ADMIN_SCOPE,
-    dismiss_alert,
-    dismissed_alert_keys,
     list_alert_events,
     persist_alert_events,
     record_audit,
-    restore_alert,
     set_alert_event_status,
     set_database_scope,
 )
@@ -26,11 +23,12 @@ router = APIRouter(prefix="/alerts", tags=["alerts"])
 
 class AlertStateRequest(BaseModel):
     alert_key: str
+    seller_name: Optional[str] = None
+    note: Optional[str] = None
 
 
 class AlertStatusRequest(AlertStateRequest):
     status: str
-    seller_name: Optional[str] = None
 
 
 def _detect_alerts_in_new_session(**filters):
@@ -126,6 +124,7 @@ def update_alert_state(body: AlertStatusRequest, payload=Depends(verify_token), 
             alert_key,
             body.status.strip().lower(),
             seller_name=(body.seller_name or "").strip() or None,
+            note=body.note,
         )
         record_audit(
             db,
@@ -133,7 +132,11 @@ def update_alert_state(body: AlertStatusRequest, payload=Depends(verify_token), 
             f"alert_{result['status']}",
             "alert",
             alert_key,
-            {"seller_name": result["seller_name"]},
+            {
+                "seller_name": result["seller_name"],
+                "note": result.get("handling_note"),
+                "handled_at": result.get("handled_at"),
+            },
         )
         return result
     except PermissionError as exc:
@@ -148,9 +151,33 @@ def dismiss_alert_route(body: AlertStateRequest, payload=Depends(verify_token), 
     alert_key = body.alert_key.strip()
     if not alert_key or len(alert_key) > 1000:
         raise HTTPException(status_code=400, detail="Invalid alert key")
-    dismiss_alert(db, payload.get("sub"), alert_key)
-    record_audit(db, payload, "dismiss", "alert", alert_key)
-    return {"status": "dismissed", "alert_key": alert_key}
+    try:
+        result = set_alert_event_status(
+            db,
+            payload,
+            alert_key,
+            "dismissed",
+            seller_name=(body.seller_name or "").strip() or None,
+            note=body.note,
+        )
+        record_audit(
+            db,
+            payload,
+            "alert_dismissed",
+            "alert",
+            alert_key,
+            {
+                "seller_name": result["seller_name"],
+                "note": result.get("handling_note"),
+                "handled_at": result.get("handled_at"),
+            },
+        )
+        return result
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        detail = str(exc)
+        raise HTTPException(status_code=404 if detail == "Alert not found" else 400, detail=detail)
 
 
 @router.delete("/dismiss")
@@ -158,6 +185,25 @@ def restore_alert_route(body: AlertStateRequest, payload=Depends(verify_token), 
     alert_key = body.alert_key.strip()
     if not alert_key or len(alert_key) > 1000:
         raise HTTPException(status_code=400, detail="Invalid alert key")
-    restore_alert(db, payload.get("sub"), alert_key)
-    record_audit(db, payload, "restore", "alert", alert_key)
-    return {"status": "active", "alert_key": alert_key}
+    try:
+        result = set_alert_event_status(
+            db,
+            payload,
+            alert_key,
+            "active",
+            seller_name=(body.seller_name or "").strip() or None,
+        )
+        record_audit(
+            db,
+            payload,
+            "alert_restored",
+            "alert",
+            alert_key,
+            {"seller_name": result["seller_name"], "deadline_at": result.get("deadline_at")},
+        )
+        return result
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        detail = str(exc)
+        raise HTTPException(status_code=404 if detail == "Alert not found" else 400, detail=detail)

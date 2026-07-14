@@ -1547,6 +1547,12 @@ body.light-mode .decision-default { color: #475569; }
   background: rgba(239, 68, 68, 0.08);
 }
 
+.alerts-kind-tab.report.active {
+  color: #38bdf8;
+  border-bottom-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.08);
+}
+
 .alerts-filter-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(170px, 1fr)) auto;
@@ -1576,6 +1582,10 @@ body.light-mode .decision-default { color: #475569; }
 }
 
 .alerts-negative-types {
+  padding-top: 2px;
+}
+
+.alerts-report-statuses {
   padding-top: 2px;
 }
 
@@ -1960,10 +1970,60 @@ body.light-mode .alert-refresh-button:hover:not(:disabled) {
   color: #22c55e;
 }
 
+.alert-state-badge.pending {
+  border-color: rgba(96, 165, 250, 0.38);
+  background: rgba(96, 165, 250, 0.09);
+  color: #60a5fa;
+}
+
 .alert-state-badge.dismissed {
   border-color: var(--color-border);
   background: rgba(148, 163, 184, 0.08);
   color: var(--color-text-muted);
+}
+
+.alert-countdown {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 2px;
+  color: #60a5fa;
+  font-size: 10px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.alert-countdown.overdue {
+  color: #f87171;
+}
+
+.alert-handling-note {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--color-border-light);
+  border-radius: 8px;
+  background: rgba(148, 163, 184, 0.055);
+}
+
+.alert-handling-note span,
+.alert-handling-note small {
+  color: var(--color-text-light);
+  font-size: 10px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.alert-handling-note p {
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .alert-metrics-grid {
@@ -2030,6 +2090,45 @@ body.light-mode .alert-refresh-button:hover:not(:disabled) {
   border-color: rgba(34, 197, 94, 0.4);
   background: rgba(34, 197, 94, 0.08);
   color: #22c55e;
+}
+
+.alert-action-button.danger {
+  border-color: rgba(239, 68, 68, 0.42);
+  background: rgba(239, 68, 68, 0.08);
+  color: #f87171;
+}
+
+.alert-action-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+.alert-action-modal {
+  width: min(560px, 100%);
+}
+
+.alert-action-note-input {
+  width: 100%;
+  min-height: 132px;
+  resize: vertical;
+  padding: 12px 14px;
+  line-height: 1.5;
+}
+
+.alert-action-note-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: -10px;
+  color: var(--color-text-light);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.alert-action-modal-error {
+  color: #f87171;
+  text-align: right;
 }
 
 .alert-dismissed-toggle {
@@ -4522,18 +4621,44 @@ body.light-mode .dashboard-alert-label {
     font-size: 12px;
   }
   .alerts-tab-bar {
-    overflow-x: auto;
+    overflow-x: hidden;
   }
   .alerts-kind-tab {
-    flex: 1 0 auto;
+    flex: 1 1 0;
     justify-content: center;
+    min-width: 0;
     min-height: 42px;
+    gap: 4px;
+    padding: 10px 4px;
+    font-size: 11px;
+  }
+  .alerts-kind-tab span {
+    min-width: 20px;
+    padding: 2px 5px;
   }
   .alerts-filter-grid {
     grid-template-columns: 1fr;
   }
   .alerts-feed-table {
-    min-width: 600px;
+    min-width: 0;
+  }
+  .alert-content-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .alert-time-stack {
+    align-items: flex-start;
+  }
+  .alert-report-date {
+    justify-self: start;
+    white-space: normal;
+    text-align: left;
+  }
+  .alert-countdown {
+    justify-content: flex-start;
+  }
+  .alert-handling-note {
+    grid-template-columns: minmax(0, 1fr);
   }
   .alert-row-body { padding: 9px 11px !important; }
   .alert-detail-text {
