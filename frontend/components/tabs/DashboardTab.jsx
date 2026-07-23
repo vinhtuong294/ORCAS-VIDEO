@@ -14,9 +14,11 @@ import {
 import { useAppContext } from "../../context/AppContext";
 import { useAiPartner } from "../../context/AiPartnerContext";
 import { apiFetch } from "../../hooks/useApi";
+import { useMediaAssets } from "../../hooks/useMediaAssets";
 import { filterDatesByPeriod, getDashboardYesterdayDate } from "../../utils/datePeriods";
 import { getDecisionUI } from "../../utils/formatters";
 import { UI_COLORS, UI_RGBA } from "../../utils/semanticColors";
+import MediaThumbnail from "../shared/MediaThumbnail";
 
 const DECISION_COLORS = {
   CONTINUE_UP_VIDEO:       UI_COLORS.success,
@@ -266,6 +268,16 @@ export default function DashboardTab() {
     }))
     .sort((a, b) => b._rank - a._rank)
     .slice(0, 5);
+  const topPushMediaItems = topPush.map((row) => ({
+    entity_type: "product",
+    entity_id: row.product_id,
+    user_name: row.user_name,
+    shop_name: row.shop_name,
+  }));
+  const {
+    getAsset: getTopPushMedia,
+    loading: topPushMediaLoading,
+  } = useMediaAssets(topPushMediaItems, { maxItems: 5 });
 
   // Các điểm NỔI BẬT (outlier) — cả cao lẫn thấp, cả shop lẫn cá nhân (seller).
   // Mô tả tiếng Việt, kèm số liệu thật. Mỗi mục Analyze được riêng.
@@ -547,28 +559,42 @@ export default function DashboardTab() {
                 </div>
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                {topPush.map((r, i) => (
-                  <div key={i} style={{ display: "flex", alignItems: "center", padding: "5px 0", borderBottom: "1px solid var(--color-border-light)", gap: 8 }}>
-                    {/* Số thứ tự */}
-                    <div style={{ fontSize: 13, fontWeight: 800, color: i === 0 ? UI_COLORS.primary : "var(--color-text-light)", minWidth: 20, textAlign: "center" }}>
-                      #{i + 1}
-                    </div>
-                    {/* Tên sản phẩm */}
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 12, fontWeight: 600, color: "var(--color-text)", whiteSpace: "normal", wordBreak: "break-word", lineHeight: 1.4 }}>{r.product}</div>
-                      <div style={{ fontSize: 11, color: "var(--color-text-light)" }}>{r.shop_name} · {r.user_name}</div>
-                    </div>
-                    {/* Điểm rank + chỉ số */}
-                    <div style={{ textAlign: "right", flexShrink: 0 }}>
-                      <div style={{ fontSize: 11, fontWeight: 700, color: "#94a3b8" }}>
-                        rank {(r._rank * 100).toFixed(0)}
+                {topPush.map((r, i) => {
+                  const mediaIdentity = topPushMediaItems[i];
+                  const mediaAsset = getTopPushMedia(mediaIdentity);
+                  return (
+                    <div key={`${r.product_id || r.product}-${i}`} className="dashboard-top-push-row">
+                      {/* Số thứ tự */}
+                      <div style={{ fontSize: 13, fontWeight: 800, color: i === 0 ? UI_COLORS.primary : "var(--color-text-light)", minWidth: 20, textAlign: "center" }}>
+                        #{i + 1}
                       </div>
-                      <div style={{ fontSize: 11, color: UI_COLORS.success }}>
-                        {((r.score ?? r.avg_prob_push ?? 0) * 100).toFixed(1)}% · <span style={{ color: UI_COLORS.orders }}>{r.recent_sold ?? 0} đơn/3d</span>
+                      <MediaThumbnail
+                        asset={mediaAsset}
+                        entityType="product"
+                        loading={topPushMediaLoading && !mediaAsset}
+                        alt=""
+                        className="dashboard-top-push-thumbnail"
+                        previewLabel={r.product}
+                        sourceLabel="Open product"
+                        unavailableLabel="No catalog image"
+                      />
+                      {/* Tên sản phẩm */}
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: 12, fontWeight: 600, color: "var(--color-text)", whiteSpace: "normal", wordBreak: "break-word", lineHeight: 1.4 }}>{r.product}</div>
+                        <div style={{ fontSize: 11, color: "var(--color-text-light)" }}>{r.shop_name} · {r.user_name}</div>
+                      </div>
+                      {/* Điểm rank + chỉ số */}
+                      <div style={{ textAlign: "right", flexShrink: 0 }}>
+                        <div style={{ fontSize: 11, fontWeight: 700, color: "#94a3b8" }}>
+                          rank {(r._rank * 100).toFixed(0)}
+                        </div>
+                        <div style={{ fontSize: 11, color: UI_COLORS.success }}>
+                          {((r.score ?? r.avg_prob_push ?? 0) * 100).toFixed(1)}% · <span style={{ color: UI_COLORS.orders }}>{r.recent_sold ?? 0} đơn/3d</span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </>
           )}

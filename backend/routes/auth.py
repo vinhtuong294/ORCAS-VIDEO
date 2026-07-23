@@ -168,12 +168,23 @@ def _validate_account_seller_assignment(
     role: str,
     seller_name: Optional[str],
     approval_status: str,
+    create_missing: bool = False,
 ) -> Optional[str]:
     seller_name = _validate_seller_name(seller_name)
     if role == "user" and approval_status == "approved" and not seller_name:
         raise HTTPException(status_code=400, detail="Approved seller accounts must be assigned to a seller")
     if seller_name:
         ensure_rbac_schema(db)
+        if create_missing:
+            db.execute(
+                text("""
+                    INSERT INTO sellers (seller_name, updated_at)
+                    VALUES (:seller_name, NOW())
+                    ON CONFLICT (seller_name) DO UPDATE SET updated_at = EXCLUDED.updated_at
+                """),
+                {"seller_name": seller_name},
+            )
+            return seller_name
         seller_exists = db.execute(
             text("SELECT 1 FROM sellers WHERE seller_name = :seller_name"),
             {"seller_name": seller_name},
@@ -457,6 +468,7 @@ class UserAdminUpdateRequest(BaseModel):
 
 class UserApprovalRequest(BaseModel):
     approval_status: str = "approved"
+    seller_name: Optional[str] = None
 
 
 @router.post("/register")
@@ -772,25 +784,37 @@ def update_user_approval(
         raise HTTPException(status_code=404, detail="User not found")
 
     approval_status = _validate_approval_status(req.approval_status)
-    _validate_account_seller_assignment(
+    requested_seller_name = (
+        req.seller_name
+        if req.seller_name is not None
+        else getattr(target, "seller_name", None)
+    )
+    seller_name = _validate_account_seller_assignment(
         db,
         getattr(target, "role", None) or "user",
-        getattr(target, "seller_name", None),
+        requested_seller_name,
         approval_status,
+        create_missing=approval_status == "approved",
     )
     if current_user and current_user.id == user_id and approval_status != "approved":
         raise HTTPException(status_code=400, detail="Không thể chuyển tài khoản đang đăng nhập về chờ duyệt")
 
     db.execute(
-        text("UPDATE users SET approval_status = :approval_status, updated_at = NOW() WHERE id = :id"),
-        {"id": user_id, "approval_status": approval_status},
+        text("""
+            UPDATE users
+            SET approval_status = :approval_status,
+                seller_name = :seller_name,
+                updated_at = NOW()
+            WHERE id = :id
+        """),
+        {"id": user_id, "approval_status": approval_status, "seller_name": seller_name},
     )
     db.commit()
 
     updated = _get_user_by_id(db, user_id)
     record_audit(
         db, payload, "approval_update", "user", str(user_id),
-        {"approval_status": approval_status},
+        {"approval_status": approval_status, "seller_name": seller_name},
     )
     return {"message": "User approval updated successfully", "user": _serialize_user(updated, current_user.id if current_user else None)}
 

@@ -39,7 +39,6 @@ export function isKnownTab(tabKey) {
 }
 
 export function canAccessTab(tabKey, authUser) {
-  if (tabKey === "report") return authUser?.role === "admin";
   return true;
 }
 

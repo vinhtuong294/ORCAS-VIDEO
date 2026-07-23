@@ -286,7 +286,6 @@ export default function PeriodFilter({
       >
         <span className="period-picker-trigger-copy">
           <span className="period-picker-trigger-label">{activeLabel}</span>
-          {rangeText && <span className="period-picker-trigger-range">{rangeText}</span>}
         </span>
         <span className="period-picker-trigger-icons" aria-hidden="true">
           <CalendarDays size={18} strokeWidth={2} />

@@ -21,8 +21,12 @@ backups/
 *.db
 *.sqlite
 *.sqlite3
+database-backups/*.key
+database-backups/*.raw
 
 # Local imports and exported business data
 *.xlsx
 *.xls
 /test.py
+
+.vercel

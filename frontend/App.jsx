@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { AppProvider, useAppContext } from "./context/AppContext";
 import { AiPartnerProvider } from "./context/AiPartnerContext";
 import AiPartnerWidget from "./components/AiPartnerWidget";
+import CaptchaChallengeModal from "./components/CaptchaChallengeModal";
 import { useInitialData } from "./hooks/useInitialData";
 import { apiFetch } from "./hooks/useApi";
 import { getPeriodDateRange } from "./utils/datePeriods";
@@ -106,6 +107,7 @@ export default function App() {
 
         {/* AI Partner nổi — hiện ở mọi trang, giữ lịch sử chat */}
         <AiPartnerWidget />
+        <CaptchaChallengeModal authUser={authUser} />
       </AiPartnerProvider>
     </AppProvider>
   );

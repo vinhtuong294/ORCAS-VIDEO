@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import { useAppContext } from "../../context/AppContext";
 import { apiDownload, apiFetch } from "../../hooks/useApi";
 import { useTableView } from "../../hooks/useTableView";
+import { useMediaAssets } from "../../hooks/useMediaAssets";
+import { useVideoPrefetch } from "../../hooks/useVideoPrefetch";
 import { USERS } from "../../utils/constants";
 import { getPeriodDateRange } from "../../utils/datePeriods";
 import MultiSelectDropdown from "../shared/MultiSelectDropdown";
@@ -9,6 +11,8 @@ import PeriodFilter from "../shared/PeriodFilter";
 import SearchableSelect from "../shared/SearchableSelect";
 import { SortableHeader, TablePagination } from "../shared/TableControls";
 import { UI_COLORS } from "../../utils/semanticColors";
+import MediaThumbnail from "../shared/MediaThumbnail";
+import { ExternalLink } from "lucide-react";
 
 const numberFmt = new Intl.NumberFormat("en-US");
 const moneyFmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
@@ -50,7 +54,8 @@ function buildQuery({ startDate, endDate, sellers, shop, creator }) {
 }
 
 export default function ReportTab() {
-  const { dbStatus, sortedShops, creators, availableMonths } = useAppContext();
+  const { authUser, dbStatus, sortedShops, creators, availableMonths } = useAppContext();
+  const isAdmin = authUser?.role === "admin";
   const [period, setPeriod] = useState("7");
   const [customRange, setCustomRange] = useState({ startDate: "", endDate: "" });
   const [sellers, setSellers] = useState([]);
@@ -129,13 +134,15 @@ export default function ReportTab() {
             includeCurrentUSWeek
             minWidth={170}
           />
-          <MultiSelectDropdown
-            label="Filter Sellers"
-            options={USERS}
-            value={sellers}
-            onChange={setSellers}
-            placeholder="All sellers"
-          />
+          {isAdmin && (
+            <MultiSelectDropdown
+              label="Filter Sellers"
+              options={USERS}
+              value={sellers}
+              onChange={setSellers}
+              placeholder="All sellers"
+            />
+          )}
           <div style={{ minWidth: 220, flex: 1 }}>
             <label className="label">Shop</label>
             <SearchableSelect
@@ -160,9 +167,11 @@ export default function ReportTab() {
               ]}
             />
           </div>
-          <button onClick={handleExport} disabled={exporting || loading} className="btn btn-primary report-export-btn">
-            {exporting ? "Exporting..." : "Export Excel"}
-          </button>
+          {isAdmin && (
+            <button onClick={handleExport} disabled={exporting || loading} className="btn btn-primary report-export-btn">
+              {exporting ? "Exporting..." : "Export Excel"}
+            </button>
+          )}
         </div>
         <div className="report-period-text">
           {summary.start_date && summary.end_date ? `${summary.start_date} to ${summary.end_date}` : "All available dates"}
@@ -171,16 +180,14 @@ export default function ReportTab() {
       </div>
 
       <div className="report-kpi-grid">
-        <ReportKpi label="Report Days" value={summary.report_days || 0} accent={UI_COLORS.infoAlt} />
         <ReportKpi label="Videos Posted" value={formatNumber(summary.videos_posted)} accent={UI_COLORS.primary} delta={deltas.videos_posted} />
-        <ReportKpi label="Total Orders" value={formatNumber(summary.total_orders)} accent={UI_COLORS.orders} delta={deltas.total_orders} />
         <ReportKpi label="Conversion Rate" value={formatPercent(summary.conversion_rate)} accent={UI_COLORS.infoAlt} delta={deltas.conversion_rate} />
-        <ReportKpi label="Items Sold" value={formatNumber(summary.total_items_sold)} accent={UI_COLORS.success} delta={deltas.total_items_sold} />
+        <ReportKpi label="Total Orders" value={formatNumber(summary.total_orders)} accent={UI_COLORS.orders} delta={deltas.total_orders} />
         <ReportKpi label="Total Views" value={formatNumber(summary.total_views)} accent={UI_COLORS.purple} delta={deltas.total_views} />
         <ReportKpi label="Attributed GMV" value={formatMoney(summary.attributed_gmv)} accent={UI_COLORS.money} delta={deltas.attributed_gmv} />
       </div>
 
-      <div className="report-grid">
+      <div className={`report-grid${isAdmin ? "" : " report-grid-single"}`}>
         <ReportTable
           title="Daily Summary"
           loading={loading}
@@ -201,26 +208,29 @@ export default function ReportTab() {
           ]}
           rows={daily}
         />
-        <ReportTable
-          title="Seller Summary"
-          loading={loading}
-          emptyText="No seller data."
-          columns={[
-            ["seller", "Seller"],
-            ["active_shops", "Shops"],
-            ["active_creators", "Accounts"],
-            ["videos_posted", "Videos"],
-            ["total_views", "Views"],
-            ["total_orders", "Orders"],
-            ["total_items_sold", "Sold"],
-            ["conversion_rate", "CR"],
-          ]}
-          rows={sellersRows}
-        />
+        {isAdmin && (
+          <ReportTable
+            title="Seller Summary"
+            loading={loading}
+            emptyText="No seller data."
+            columns={[
+              ["seller", "Seller"],
+              ["active_shops", "Shops"],
+              ["active_creators", "Accounts"],
+              ["videos_posted", "Videos"],
+              ["total_views", "Views"],
+              ["total_orders", "Orders"],
+              ["total_items_sold", "Sold"],
+              ["conversion_rate", "CR"],
+            ]}
+            rows={sellersRows}
+          />
+        )}
       </div>
 
       <ReportTable
         title="Top Products"
+        mediaType="product"
         loading={loading}
         emptyText="No product data."
         columns={[
@@ -242,6 +252,7 @@ export default function ReportTab() {
       />
       <ReportTable
         title="Top Videos"
+        mediaType="video"
         loading={loading}
         emptyText="No video data."
         columns={[
@@ -281,7 +292,7 @@ function ReportKpi({ label, value, accent, delta }) {
   );
 }
 
-function ReportTable({ title, columns, rows, loading, emptyText }) {
+function ReportTable({ title, columns, rows, loading, emptyText, mediaType = "" }) {
   const sortAccessors = useMemo(
     () => Object.fromEntries(
       columns
@@ -295,6 +306,27 @@ function ReportTable({ title, columns, rows, loading, emptyText }) {
     sortAccessors,
     resetKey: `${title}-${rows.length}`,
   });
+  const mediaItems = useMemo(
+    () => mediaType
+      ? table.pageRows.map((row) => ({
+          entity_type: mediaType,
+          entity_id: mediaType === "video" ? row.video_id : row.product_id,
+          user_name: row.seller,
+          shop_name: row.shop_name,
+        }))
+      : [],
+    [mediaType, table.pageRows]
+  );
+  const { getAsset: getMediaAsset, loading: mediaLoading } = useMediaAssets(mediaItems, {
+    enabled: Boolean(mediaType),
+  });
+  const videoPrefetchAssets = useMemo(
+    () => mediaType === "video"
+      ? mediaItems.map((item) => getMediaAsset(item)).filter(Boolean)
+      : [],
+    [getMediaAsset, mediaItems, mediaType]
+  );
+  useVideoPrefetch(videoPrefetchAssets, { enabled: mediaType === "video" });
 
   return (
     <div className="table-container report-table">
@@ -325,13 +357,93 @@ function ReportTable({ title, columns, rows, loading, emptyText }) {
             ) : rows.length === 0 ? (
               <tr><td className="td text-center text-muted" colSpan={columns.length}>{emptyText}</td></tr>
             ) : (
-              table.pageRows.map((row, index) => (
-                <tr key={index} className="tr-hover">
-                  {columns.map(([key]) => (
-                    <td key={key} className="td">{formatCell(row[key], key)}</td>
-                  ))}
-                </tr>
-              ))
+              table.pageRows.map((row, index) => {
+                const mediaIdentity = mediaType ? {
+                  entity_type: mediaType,
+                  entity_id: mediaType === "video" ? row.video_id : row.product_id,
+                  user_name: row.seller,
+                  shop_name: row.shop_name,
+                } : null;
+                const mediaAsset = mediaIdentity ? getMediaAsset(mediaIdentity) : null;
+
+                return (
+                  <tr key={`${mediaType || title}-${row.video_id || row.product_id || index}`} className="tr-hover">
+                    {columns.map(([key]) => {
+                      if (mediaType === "product" && key === "product") {
+                        return (
+                          <td key={key} className="td report-media-cell">
+                            <div className="media-identity-cell media-identity-cell--product">
+                              <MediaThumbnail
+                                asset={mediaAsset}
+                                entityType="product"
+                                loading={mediaLoading && !mediaAsset}
+                                alt=""
+                                previewLabel={row.product}
+                                sourceLabel="Open product"
+                                unavailableLabel="No catalog image"
+                              />
+                              <div className="media-identity-cell__body">
+                                <span className="media-identity-cell__title">{row.product}</span>
+                                {row.product_id && (
+                                  mediaAsset?.canonical_url ? (
+                                    <a
+                                      className="media-identity-cell__source"
+                                      href={mediaAsset.canonical_url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      referrerPolicy="no-referrer"
+                                      title="Open product page"
+                                    >
+                                      {row.product_id}
+                                      <ExternalLink size={11} strokeWidth={2} aria-hidden="true" />
+                                    </a>
+                                  ) : (
+                                    <span className="media-identity-cell__id">{row.product_id}</span>
+                                  )
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                        );
+                      }
+
+                      if (mediaType === "video" && key === "video_id") {
+                        return (
+                          <td key={key} className="td report-media-cell report-media-cell--video">
+                            <div className="media-identity-cell media-identity-cell--video">
+                              <MediaThumbnail
+                                asset={mediaAsset}
+                                entityType="video"
+                                loading={mediaLoading && !mediaAsset}
+                                alt=""
+                                previewLabel={row.video_info || `Video ${row.video_id}`}
+                                sourceLabel="Open TikTok"
+                              />
+                              <div className="media-identity-cell__body">
+                                <span className="media-identity-cell__title media-identity-cell__title--id">{row.video_id}</span>
+                                {mediaAsset?.canonical_url && (
+                                  <a
+                                    className="media-identity-cell__source"
+                                    href={mediaAsset.canonical_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    referrerPolicy="no-referrer"
+                                  >
+                                    Open TikTok
+                                    <ExternalLink size={12} strokeWidth={2} aria-hidden="true" />
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                        );
+                      }
+
+                      return <td key={key} className="td">{formatCell(row[key], key)}</td>;
+                    })}
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>

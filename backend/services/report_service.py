@@ -326,6 +326,7 @@ def get_report_summary(
             t.shop_name,
             t.creator_name,
             t.product,
+            t.product_id,
             COUNT(DISTINCT t.video_id) AS video_count,
             COALESCE(SUM(t.vv), 0) AS total_views,
             COALESCE(SUM(t.orders), 0) AS total_orders,
@@ -336,7 +337,7 @@ def get_report_summary(
             AVG(t.click_to_order_rate) AS avg_ctor
         FROM tiktok_videos t
         {where_sql}
-        GROUP BY t.user_name, t.shop_name, t.creator_name, t.product
+        GROUP BY t.user_name, t.shop_name, t.creator_name, t.product, t.product_id
         ORDER BY total_orders DESC, total_views DESC, product
         {limit_sql}
         """,

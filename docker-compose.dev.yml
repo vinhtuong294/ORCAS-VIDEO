@@ -12,6 +12,8 @@ services:
         REQUIREMENTS_FILE: requirements-dev.txt
     environment:
       CORS_ORIGINS: http://127.0.0.1:${FRONTEND_HOST_PORT:-5173},http://localhost:${FRONTEND_HOST_PORT:-5173}
+      TIKTOK_SCRAPER_BASE_URL: ${TIKTOK_SCRAPER_BASE_URL:-${MEDIA_CRAWLER_DOCKER_BASE_URL:-http://host.docker.internal:3000}}
+      TIKTOK_SCRAPER_API_KEY: ${TIKTOK_SCRAPER_API_KEY:-}
     volumes:
       - ./backend:/app
     command: >-

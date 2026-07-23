@@ -3,10 +3,13 @@ import { useAppContext } from "../../context/AppContext";
 import { useAiPartner } from "../../context/AiPartnerContext";
 import { apiFetch } from "../../hooks/useApi";
 import { useTableView } from "../../hooks/useTableView";
+import { useMediaAssets } from "../../hooks/useMediaAssets";
 import { SortableHeader, TablePagination } from "../shared/TableControls";
+import MediaThumbnail from "../shared/MediaThumbnail";
 import MultiSelectDropdown from "../shared/MultiSelectDropdown";
 import SearchableSelect from "../shared/SearchableSelect";
 import PeriodFilter from "../shared/PeriodFilter";
+import { ExternalLink } from "lucide-react";
 import { getPeriodDateRange } from "../../utils/datePeriods";
 import {
   getDecisionUI,
@@ -193,6 +196,19 @@ export default function PredictTab() {
     sortCycle: "tri-state",
     resetKey: `predict-${creator}-${periodRange.startDate}-${periodRange.endDate}-${showOnlyPush}-${predictDecisionFilter}-${confidenceFilter}-${bottleneckFilter}-${dashboardUserFilter.join("|")}-${predictShopFilter}-${searchText}-${filtered.length}`,
   });
+  const productMediaItems = useMemo(
+    () => table.pageRows.map((row) => ({
+      entity_type: "product",
+      entity_id: row.product_id,
+      user_name: row.user_name,
+      shop_name: row.shop_name,
+    })),
+    [table.pageRows]
+  );
+  const {
+    getAsset: getProductMedia,
+    loading: productMediaLoading,
+  } = useMediaAssets(productMediaItems);
 
   const hasTableFilters = Boolean(
     searchText ||
@@ -419,20 +435,60 @@ export default function PredictTab() {
                   const conf = getConfidenceUI(r.confidence);
                   const bn = getBottleneckUI(r.bottleneck_stage);
                   const score = r.score ?? r.avg_prob_push ?? 0;
+                  const mediaIdentity = {
+                    entity_type: "product",
+                    entity_id: r.product_id,
+                    user_name: r.user_name,
+                    shop_name: r.shop_name,
+                  };
+                  const mediaAsset = getProductMedia(mediaIdentity);
                   return (
                     <tr key={`${r.product_id || r.product}-${r.creator_name}-${i}`} className="tr-hover">
                       <td className="td font-bold text-primary">{r.user_name}</td>
                       <td className="td text-muted">{r.shop_name}</td>
                       <td className="td" style={{ fontWeight: 700 }}>{r.creator_name}</td>
                       <td className="td predict-product-cell" title={r.product_id ? `product_id: ${r.product_id}` : ""}>
-                        <span className="predict-product-name">{r.product}</span>
-                        <button
-                          onClick={() => analyzeTrend({ product: r.product, product_id: r.product_id, shop_name: r.shop_name, user_name: r.user_name })}
-                          title="Analyze product trend"
-                          style={{ marginLeft: 6, border: "none", background: "transparent", cursor: "pointer", fontSize: 11, padding: "0 2px", lineHeight: 1, verticalAlign: "middle", color: "#2563eb", fontWeight: 800 }}
-                        >
-                          AI
-                        </button>
+                        <div className="media-identity-cell media-identity-cell--product">
+                          <MediaThumbnail
+                            asset={mediaAsset}
+                            entityType="product"
+                            loading={productMediaLoading && !mediaAsset}
+                            alt=""
+                            previewLabel={r.product}
+                            sourceLabel="Open product"
+                            unavailableLabel="No catalog image"
+                          />
+                          <div className="media-identity-cell__body">
+                            <span className="predict-product-name media-identity-cell__title">{r.product}</span>
+                            <div className="media-identity-cell__meta">
+                              {r.product_id && (
+                                mediaAsset?.canonical_url ? (
+                                  <a
+                                    className="media-identity-cell__source"
+                                    href={mediaAsset.canonical_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    referrerPolicy="no-referrer"
+                                    title="Open product page"
+                                  >
+                                    {r.product_id}
+                                    <ExternalLink size={11} strokeWidth={2} aria-hidden="true" />
+                                  </a>
+                                ) : (
+                                  <span className="media-identity-cell__id">{r.product_id}</span>
+                                )
+                              )}
+                              <button
+                                type="button"
+                                className="media-identity-cell__action"
+                                onClick={() => analyzeTrend({ product: r.product, product_id: r.product_id, shop_name: r.shop_name, user_name: r.user_name })}
+                                title="Analyze product trend"
+                              >
+                                AI
+                              </button>
+                            </div>
+                          </div>
+                        </div>
                       </td>
                       <td className="td" style={{ color: score >= 0.25 ? UI_COLORS.success : UI_COLORS.neutral, fontWeight: 700 }}>
                         {(score * 100).toFixed(1)}%

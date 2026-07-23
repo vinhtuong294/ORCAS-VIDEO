@@ -1,0 +1,14 @@
+.git/
+.runtime/
+backups/
+**/node_modules/
+**/__pycache__/
+**/.pytest_cache/
+.env
+.env.*
+**/.env
+**/.env.*
+*.dump
+*.tar
+*.log
+design-qa-*.png
