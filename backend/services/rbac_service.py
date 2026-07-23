@@ -4,6 +4,8 @@ from threading import Lock
 
 from sqlalchemy import text
 
+from services.media_service import ensure_media_schema
+
 
 _SCHEMA_LOCK = Lock()
 _SCHEMA_READY = False
@@ -35,6 +37,10 @@ def ensure_rbac_schema(db):
     with _SCHEMA_LOCK:
         if _SCHEMA_READY:
             return
+
+        # Media is a tenant-scoped dimension. Create it before applying the
+        # same forced row-level policy used by the operational fact tables.
+        ensure_media_schema(db)
 
         db.execute(text("""
             CREATE TABLE IF NOT EXISTS sellers (
@@ -200,6 +206,7 @@ def ensure_rbac_schema(db):
             "tiktok_videos",
             "creator_upload_status",
             "creator_statuses",
+            "media_assets",
             "prediction_results",
         ):
             db.execute(text(f"ALTER TABLE {table_name} ENABLE ROW LEVEL SECURITY"))

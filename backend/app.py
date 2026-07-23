@@ -19,6 +19,7 @@ from routes.tiktok import router as tiktok_router
 from routes.ai import router as ai_router
 from routes.alerts import router as alerts_router
 from routes.reports import router as reports_router
+from routes.media import router as media_router
 
 
 @asynccontextmanager
@@ -84,3 +85,4 @@ app.include_router(tiktok_router)
 app.include_router(ai_router)
 app.include_router(alerts_router)
 app.include_router(reports_router)
+app.include_router(media_router)

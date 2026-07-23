@@ -30,6 +30,9 @@ services:
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD}
       ADMIN_DATABASE_URL: postgresql://${POSTGRES_USER:-orcas_user}:${POSTGRES_PASSWORD:-orcas_password}@postgres:5432/${POSTGRES_DB:-orcas_prod}
       DATABASE_URL: postgresql://${APP_DB_USER:-orcas_app}:${APP_DB_PASSWORD:?set APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-orcas_prod}
+      MEDIA_CRAWLER_BASE_URL: ${MEDIA_CRAWLER_DOCKER_BASE_URL:-http://host.docker.internal:3000}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${BACKEND_HOST_PORT:-8000}:8000"
     depends_on:

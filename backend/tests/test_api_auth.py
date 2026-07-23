@@ -16,6 +16,7 @@ from routes.auth import (
     LoginRequest,
     RegisterRequest,
     ResetPasswordRequest,
+    UserApprovalRequest,
     _hash_reset_token,
     _validate_account_seller_assignment,
     forgot_password,
@@ -25,6 +26,7 @@ from routes.auth import (
     require_shop_access,
     reset_password,
     scoped_user_filter,
+    update_user_approval,
     verify_password,
     verify_token,
 )
@@ -60,6 +62,19 @@ class FakeAuthDb:
             return FakeResult(self.existing_user)
         if "SELECT id, full_name, username, email" in sql and "password_hash" in sql:
             return FakeResult(self.existing_user)
+        return FakeResult()
+
+    def commit(self):
+        self.commits += 1
+
+
+class FakeApprovalDb:
+    def __init__(self):
+        self.executed = []
+        self.commits = 0
+
+    def execute(self, statement, params=None):
+        self.executed.append((str(statement), params or {}))
         return FakeResult()
 
     def commit(self):
@@ -303,6 +318,65 @@ def test_approved_user_requires_existing_seller(monkeypatch):
 
     assert exc.value.status_code == 400
     assert exc.value.detail == "Seller does not exist"
+
+
+def test_admin_approval_assigns_seller_in_same_request(monkeypatch):
+    admin = SimpleNamespace(id=1, username="admin")
+    pending = SimpleNamespace(
+        id=7,
+        full_name="Pending User",
+        username="pending-user",
+        email="pending@example.com",
+        role="user",
+        seller_name=None,
+        approval_status="pending",
+        created_at=None,
+        updated_at=None,
+    )
+    approved = SimpleNamespace(
+        **{
+            **pending.__dict__,
+            "seller_name": "SellerA",
+            "approval_status": "approved",
+        }
+    )
+    target_results = iter([pending, approved])
+    validation = {}
+
+    monkeypatch.setattr("routes.auth._get_user_by_username", lambda *_args: admin)
+    monkeypatch.setattr("routes.auth._get_user_by_id", lambda *_args: next(target_results))
+    monkeypatch.setattr(
+        "routes.auth._validate_account_seller_assignment",
+        lambda _db, role, seller_name, approval_status: validation.update({
+            "role": role,
+            "seller_name": seller_name,
+            "approval_status": approval_status,
+        }) or seller_name,
+    )
+    monkeypatch.setattr("routes.auth.record_audit", lambda *_args, **_kwargs: None)
+    db = FakeApprovalDb()
+
+    response = update_user_approval(
+        7,
+        UserApprovalRequest(approval_status="approved", seller_name="SellerA"),
+        payload={"sub": "admin", "role": "admin"},
+        db=db,
+    )
+
+    update_call = next(call for call in db.executed if "UPDATE users" in call[0])
+    assert validation == {
+        "role": "user",
+        "seller_name": "SellerA",
+        "approval_status": "approved",
+    }
+    assert update_call[1] == {
+        "id": 7,
+        "approval_status": "approved",
+        "seller_name": "SellerA",
+    }
+    assert db.commits == 1
+    assert response["user"]["seller_name"] == "SellerA"
+    assert response["user"]["approval_status"] == "approved"
 
 
 def test_register_rejects_duplicate_email():

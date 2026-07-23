@@ -457,6 +457,7 @@ class UserAdminUpdateRequest(BaseModel):
 
 class UserApprovalRequest(BaseModel):
     approval_status: str = "approved"
+    seller_name: Optional[str] = None
 
 
 @router.post("/register")
@@ -772,25 +773,36 @@ def update_user_approval(
         raise HTTPException(status_code=404, detail="User not found")
 
     approval_status = _validate_approval_status(req.approval_status)
-    _validate_account_seller_assignment(
+    requested_seller_name = (
+        req.seller_name
+        if req.seller_name is not None
+        else getattr(target, "seller_name", None)
+    )
+    seller_name = _validate_account_seller_assignment(
         db,
         getattr(target, "role", None) or "user",
-        getattr(target, "seller_name", None),
+        requested_seller_name,
         approval_status,
     )
     if current_user and current_user.id == user_id and approval_status != "approved":
         raise HTTPException(status_code=400, detail="Không thể chuyển tài khoản đang đăng nhập về chờ duyệt")
 
     db.execute(
-        text("UPDATE users SET approval_status = :approval_status, updated_at = NOW() WHERE id = :id"),
-        {"id": user_id, "approval_status": approval_status},
+        text("""
+            UPDATE users
+            SET approval_status = :approval_status,
+                seller_name = :seller_name,
+                updated_at = NOW()
+            WHERE id = :id
+        """),
+        {"id": user_id, "approval_status": approval_status, "seller_name": seller_name},
     )
     db.commit()
 
     updated = _get_user_by_id(db, user_id)
     record_audit(
         db, payload, "approval_update", "user", str(user_id),
-        {"approval_status": approval_status},
+        {"approval_status": approval_status, "seller_name": seller_name},
     )
     return {"message": "User approval updated successfully", "user": _serialize_user(updated, current_user.id if current_user else None)}
 

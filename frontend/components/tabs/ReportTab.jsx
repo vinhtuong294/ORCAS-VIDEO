@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { useAppContext } from "../../context/AppContext";
 import { apiDownload, apiFetch } from "../../hooks/useApi";
 import { useTableView } from "../../hooks/useTableView";
+import { useMediaAssets } from "../../hooks/useMediaAssets";
 import { USERS } from "../../utils/constants";
 import { getPeriodDateRange } from "../../utils/datePeriods";
 import MultiSelectDropdown from "../shared/MultiSelectDropdown";
@@ -9,6 +10,8 @@ import PeriodFilter from "../shared/PeriodFilter";
 import SearchableSelect from "../shared/SearchableSelect";
 import { SortableHeader, TablePagination } from "../shared/TableControls";
 import { UI_COLORS } from "../../utils/semanticColors";
+import MediaThumbnail from "../shared/MediaThumbnail";
+import { ExternalLink } from "lucide-react";
 
 const numberFmt = new Intl.NumberFormat("en-US");
 const moneyFmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
@@ -221,6 +224,7 @@ export default function ReportTab() {
 
       <ReportTable
         title="Top Products"
+        mediaType="product"
         loading={loading}
         emptyText="No product data."
         columns={[
@@ -242,6 +246,7 @@ export default function ReportTab() {
       />
       <ReportTable
         title="Top Videos"
+        mediaType="video"
         loading={loading}
         emptyText="No video data."
         columns={[
@@ -281,7 +286,7 @@ function ReportKpi({ label, value, accent, delta }) {
   );
 }
 
-function ReportTable({ title, columns, rows, loading, emptyText }) {
+function ReportTable({ title, columns, rows, loading, emptyText, mediaType = "" }) {
   const sortAccessors = useMemo(
     () => Object.fromEntries(
       columns
@@ -294,6 +299,20 @@ function ReportTable({ title, columns, rows, loading, emptyText }) {
     defaultPageSize: 10,
     sortAccessors,
     resetKey: `${title}-${rows.length}`,
+  });
+  const mediaItems = useMemo(
+    () => mediaType
+      ? table.pageRows.map((row) => ({
+          entity_type: mediaType,
+          entity_id: mediaType === "video" ? row.video_id : row.product_id,
+          user_name: row.seller,
+          shop_name: row.shop_name,
+        }))
+      : [],
+    [mediaType, table.pageRows]
+  );
+  const { getAsset: getMediaAsset, loading: mediaLoading } = useMediaAssets(mediaItems, {
+    enabled: Boolean(mediaType),
   });
 
   return (
@@ -325,13 +344,93 @@ function ReportTable({ title, columns, rows, loading, emptyText }) {
             ) : rows.length === 0 ? (
               <tr><td className="td text-center text-muted" colSpan={columns.length}>{emptyText}</td></tr>
             ) : (
-              table.pageRows.map((row, index) => (
-                <tr key={index} className="tr-hover">
-                  {columns.map(([key]) => (
-                    <td key={key} className="td">{formatCell(row[key], key)}</td>
-                  ))}
-                </tr>
-              ))
+              table.pageRows.map((row, index) => {
+                const mediaIdentity = mediaType ? {
+                  entity_type: mediaType,
+                  entity_id: mediaType === "video" ? row.video_id : row.product_id,
+                  user_name: row.seller,
+                  shop_name: row.shop_name,
+                } : null;
+                const mediaAsset = mediaIdentity ? getMediaAsset(mediaIdentity) : null;
+
+                return (
+                  <tr key={`${mediaType || title}-${row.video_id || row.product_id || index}`} className="tr-hover">
+                    {columns.map(([key]) => {
+                      if (mediaType === "product" && key === "product") {
+                        return (
+                          <td key={key} className="td report-media-cell">
+                            <div className="media-identity-cell media-identity-cell--product">
+                              <MediaThumbnail
+                                asset={mediaAsset}
+                                entityType="product"
+                                loading={mediaLoading && !mediaAsset}
+                                alt=""
+                                previewLabel={row.product}
+                                sourceLabel="Open product"
+                                unavailableLabel="No catalog image"
+                              />
+                              <div className="media-identity-cell__body">
+                                <span className="media-identity-cell__title">{row.product}</span>
+                                {row.product_id && (
+                                  mediaAsset?.canonical_url ? (
+                                    <a
+                                      className="media-identity-cell__source"
+                                      href={mediaAsset.canonical_url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      referrerPolicy="no-referrer"
+                                      title="Open product page"
+                                    >
+                                      {row.product_id}
+                                      <ExternalLink size={11} strokeWidth={2} aria-hidden="true" />
+                                    </a>
+                                  ) : (
+                                    <span className="media-identity-cell__id">{row.product_id}</span>
+                                  )
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                        );
+                      }
+
+                      if (mediaType === "video" && key === "video_id") {
+                        return (
+                          <td key={key} className="td report-media-cell report-media-cell--video">
+                            <div className="media-identity-cell media-identity-cell--video">
+                              <MediaThumbnail
+                                asset={mediaAsset}
+                                entityType="video"
+                                loading={mediaLoading && !mediaAsset}
+                                alt=""
+                                previewLabel={row.video_info || `Video ${row.video_id}`}
+                                sourceLabel="Open TikTok"
+                              />
+                              <div className="media-identity-cell__body">
+                                <span className="media-identity-cell__title media-identity-cell__title--id">{row.video_id}</span>
+                                {mediaAsset?.canonical_url && (
+                                  <a
+                                    className="media-identity-cell__source"
+                                    href={mediaAsset.canonical_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    referrerPolicy="no-referrer"
+                                  >
+                                    Open TikTok
+                                    <ExternalLink size={12} strokeWidth={2} aria-hidden="true" />
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                        );
+                      }
+
+                      return <td key={key} className="td">{formatCell(row[key], key)}</td>;
+                    })}
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>

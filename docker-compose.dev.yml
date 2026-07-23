@@ -12,6 +12,9 @@ services:
         REQUIREMENTS_FILE: requirements-dev.txt
     environment:
       CORS_ORIGINS: http://127.0.0.1:${FRONTEND_HOST_PORT:-5173},http://localhost:${FRONTEND_HOST_PORT:-5173}
+      # The crawler runs on the developer's host. Inside Docker, localhost
+      # points to this backend container, so use Docker's host gateway name.
+      MEDIA_CRAWLER_BASE_URL: ${MEDIA_CRAWLER_DOCKER_BASE_URL:-http://host.docker.internal:3000}
     volumes:
       - ./backend:/app
     command: >-

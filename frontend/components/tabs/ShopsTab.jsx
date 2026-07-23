@@ -555,6 +555,10 @@ function AccountPanel() {
 function UserAccountsPanel({ sellerOptions }) {
   const [users, setUsers] = useState([]);
   const [editingId, setEditingId] = useState(null);
+  const [approvalTarget, setApprovalTarget] = useState(null);
+  const [approvalSeller, setApprovalSeller] = useState("");
+  const [approvalError, setApprovalError] = useState("");
+  const [approving, setApproving] = useState(false);
   const [form, setForm] = useState(EMPTY_USER_FORM);
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
@@ -581,6 +585,7 @@ function UserAccountsPanel({ sellerOptions }) {
   };
 
   const editUser = (user) => {
+    setApprovalTarget(null);
     setEditingId(user.id);
     setForm({
       full_name: user.full_name || "",
@@ -596,6 +601,7 @@ function UserAccountsPanel({ sellerOptions }) {
   };
 
   const createUser = () => {
+    setApprovalTarget(null);
     setEditingId("new");
     setForm({ ...EMPTY_USER_FORM, approval_status: "approved" });
     setError("");
@@ -666,16 +672,51 @@ function UserAccountsPanel({ sellerOptions }) {
     }
   };
 
-  const approveUser = async (user) => {
+  const openApprovalModal = (user) => {
+    setEditingId(null);
+    setApprovalTarget(user);
+    setApprovalSeller(user.seller_name || "");
+    setApprovalError("");
+    setError("");
+    setMessage("");
+  };
+
+  const closeApprovalModal = () => {
+    if (approving) return;
+    setApprovalTarget(null);
+    setApprovalSeller("");
+    setApprovalError("");
+  };
+
+  const approveUser = async (event) => {
+    event.preventDefault();
+    if (!approvalTarget) return;
+
+    const sellerName = approvalSeller.trim();
+    if (approvalTarget.role === "user" && !sellerName) {
+      setApprovalError("Select a seller before approving this account");
+      return;
+    }
+
+    setApproving(true);
+    setApprovalError("");
     try {
-      await apiFetch(`/auth/users/${user.id}/approval`, {
+      await apiFetch(`/auth/users/${approvalTarget.id}/approval`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ approval_status: "approved" }),
+        body: JSON.stringify({
+          approval_status: "approved",
+          seller_name: approvalTarget.role === "user" ? sellerName : null,
+        }),
       });
       await loadUsers();
+      setApprovalTarget(null);
+      setApprovalSeller("");
+      setMessage("Account approved");
     } catch (e) {
-      setError(e.message || "Unable to approve user");
+      setApprovalError(e.message || "Unable to approve account");
+    } finally {
+      setApproving(false);
     }
   };
 
@@ -706,9 +747,9 @@ function UserAccountsPanel({ sellerOptions }) {
       <div className="manage-section-header">
         <div>
           <div className="grid-title manage-section-title">USER ACCOUNTS</div>
-          <div className="manage-section-meta">{pendingCount} pending account(s)</div>
+          <div className="manage-section-meta">{pendingCount} awaiting approval</div>
         </div>
-        <button type="button" className="btn btn-primary" onClick={createUser}>Create user</button>
+        <button type="button" className="btn btn-primary" onClick={createUser}>Add user manually</button>
       </div>
 
       {message && <div className="manage-section-status success">{message}</div>}
@@ -723,7 +764,7 @@ function UserAccountsPanel({ sellerOptions }) {
       />
 
       {editingId && (
-        <ManageFormModal title={editingId === "new" ? "Create user" : "Edit user"} onClose={closeUserModal}>
+        <ManageFormModal title={editingId === "new" ? "Create user manually" : "Edit user"} onClose={closeUserModal}>
           <form onSubmit={saveUser} className="manage-modal-form">
             <div className="manage-modal-grid">
               <label className="manage-form-field">
@@ -807,6 +848,46 @@ function UserAccountsPanel({ sellerOptions }) {
           </form>
         </ManageFormModal>
       )}
+      {approvalTarget && (
+        <ManageFormModal title="Approve account" onClose={closeApprovalModal}>
+          <form onSubmit={approveUser} className="manage-modal-form">
+            <div className="manage-approval-user">
+              <strong>{approvalTarget.full_name}</strong>
+              <span>@{approvalTarget.username}</span>
+              <span>{approvalTarget.email}</span>
+            </div>
+
+            {approvalTarget.role === "user" && (
+              <label className="manage-form-field">
+                <span>Seller name</span>
+                <select
+                  className="select"
+                  value={approvalSeller}
+                  onChange={(event) => {
+                    setApprovalSeller(event.target.value);
+                    setApprovalError("");
+                  }}
+                  autoFocus
+                  required
+                >
+                  <option value="">Select seller</option>
+                  {sellerOptions.map((seller) => (
+                    <option key={seller} value={seller}>{seller}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {approvalError && <div className="manage-section-status error">{approvalError}</div>}
+            <div className="manage-modal-actions">
+              <button type="button" className="btn-danger" onClick={closeApprovalModal} disabled={approving}>Cancel</button>
+              <button className="btn btn-primary" type="submit" disabled={approving}>
+                {approving ? "Approving..." : "Approve account"}
+              </button>
+            </div>
+          </form>
+        </ManageFormModal>
+      )}
       <div className="table-container">
         <div className="report-table-scroll">
           <table>
@@ -838,7 +919,7 @@ function UserAccountsPanel({ sellerOptions }) {
                   <td className="td text-center">
                     <div style={{ display: "flex", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
                       {user.approval_status === "pending" && (
-                        <button className="btn btn-primary" onClick={() => approveUser(user)}>Approve</button>
+                        <button className="btn btn-primary" onClick={() => openApprovalModal(user)}>Approve</button>
                       )}
                       <button className="btn btn-primary" onClick={() => editUser(user)}>Edit</button>
                       {!user.is_current && <button className="btn-danger" onClick={() => deleteUser(user)}>Delete</button>}
