@@ -93,12 +93,17 @@ export default function ShopsTab() {
   const [innerTab, setInnerTab] = useState("shop");
   const [sellerOptions, setSellerOptions] = useState([]);
   const isAdmin = authUser?.role === "admin";
+  const isLead = authUser?.role === "lead";
 
   useEffect(() => {
     if (!isAdmin) setInnerTab("shop");
   }, [isAdmin]);
 
   useEffect(() => {
+    if (isLead) {
+      setSellerOptions([]);
+      return;
+    }
     if (!isAdmin) {
       setSellerOptions([authUser?.seller_name].filter(Boolean));
       return;
@@ -106,7 +111,7 @@ export default function ShopsTab() {
     apiFetch("/auth/sellers", { cacheTtlMs: 0 })
       .then((data) => setSellerOptions((data.sellers || []).map((seller) => seller.seller_name)))
       .catch(() => setSellerOptions(USERS));
-  }, [authUser?.seller_name, isAdmin]);
+  }, [authUser?.seller_name, isAdmin, isLead]);
 
   return (
     <div className="card card-no-stripe" style={{ paddingTop: 0 }}>
@@ -117,14 +122,14 @@ export default function ShopsTab() {
         {isAdmin && <button style={TAB_STYLE(innerTab === "users")} onClick={() => setInnerTab("users")}>Users</button>}
       </div>
 
-      {innerTab === "shop" && <ShopPanel authUser={authUser} isAdmin={isAdmin} sellerOptions={sellerOptions} />}
+      {innerTab === "shop" && <ShopPanel authUser={authUser} isAdmin={isAdmin} isLead={isLead} sellerOptions={sellerOptions} />}
       {innerTab === "account" && <AccountPanel />}
       {innerTab === "users" && isAdmin && <UserAccountsPanel sellerOptions={sellerOptions} />}
     </div>
   );
 }
 
-function ShopPanel({ authUser, isAdmin, sellerOptions }) {
+function ShopPanel({ authUser, isAdmin, isLead, sellerOptions }) {
   const { sortedShops, loadInitialData } = useAppContext();
   const [newShopName, setNewShopName] = useState("");
   const [newShopUser, setNewShopUser] = useState(isAdmin ? "" : (authUser?.seller_name || ""));
@@ -225,7 +230,7 @@ function ShopPanel({ authUser, isAdmin, sellerOptions }) {
             {filteredShops.length.toLocaleString()} / {sortedShops.length.toLocaleString()} shops
           </div>
         </div>
-        <button type="button" onClick={openCreateShop} className="btn btn-primary">Create shop</button>
+        {!isLead && <button type="button" onClick={openCreateShop} className="btn btn-primary">Create shop</button>}
       </div>
       <input
         type="text"
@@ -235,7 +240,7 @@ function ShopPanel({ authUser, isAdmin, sellerOptions }) {
         className="input manage-search-input"
       />
 
-      {shopModalOpen && (
+      {shopModalOpen && !isLead && (
         <ManageFormModal title={editingShopName ? "Edit shop" : "Create shop"} onClose={closeShopModal}>
           <form
             className="manage-modal-form"
@@ -296,7 +301,7 @@ function ShopPanel({ authUser, isAdmin, sellerOptions }) {
               <th className="th" style={{ color: "#fff" }}>Seller</th>
               <th className="th" style={{ color: "#fff", textAlign: "center" }}>Status</th>
               <th className="th" style={{ color: "#fff" }}>Last updated</th>
-              <th className="th" style={{ color: "#fff", textAlign: "center" }}>Action</th>
+              {!isLead && <th className="th" style={{ color: "#fff", textAlign: "center" }}>Action</th>}
             </tr>
           </thead>
           <tbody>
@@ -310,18 +315,20 @@ function ShopPanel({ authUser, isAdmin, sellerOptions }) {
                     <StatusBadge status={st} />
                   </td>
                   <td className="td">{formatUpdatedAt(s.updated_at)}</td>
-                  <td className="td text-center">
-                    <div style={{ display: "flex", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
-                      <button onClick={() => startEditingShop(s)} className="btn btn-primary">Edit</button>
-                      <button onClick={() => handleDelete(s.shop_name)} className="btn-danger">Delete</button>
-                    </div>
-                  </td>
+                  {!isLead && (
+                    <td className="td text-center">
+                      <div style={{ display: "flex", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
+                        <button onClick={() => startEditingShop(s)} className="btn btn-primary">Edit</button>
+                        <button onClick={() => handleDelete(s.shop_name)} className="btn-danger">Delete</button>
+                      </div>
+                    </td>
+                  )}
                 </tr>
               );
             })}
             {table.totalRows === 0 && (
               <tr>
-                <td className="td" colSpan={5} style={{ color: "#64748b", textAlign: "center" }}>
+                <td className="td" colSpan={isLead ? 4 : 5} style={{ color: "#64748b", textAlign: "center" }}>
                   {sortedShops.length === 0 ? "Chưa có shop nào" : "Không tìm thấy"}
                 </td>
               </tr>
@@ -348,6 +355,7 @@ function ShopPanel({ authUser, isAdmin, sellerOptions }) {
 function AccountPanel() {
   const { authUser, sortedShops } = useAppContext();
   const isAdmin = authUser?.role === "admin";
+  const isLead = authUser?.role === "lead";
   const [accounts, setAccounts] = useState([]);
   const [search, setSearch] = useState("");
   const [editingAccount, setEditingAccount] = useState(null);
@@ -437,7 +445,7 @@ function AccountPanel() {
         className="input manage-search-input"
       />
 
-      {editingAccount && (
+      {editingAccount && !isLead && (
         <ManageFormModal title="Edit account" onClose={closeAccountModal}>
           <form
             className="manage-modal-form"
@@ -503,7 +511,7 @@ function AccountPanel() {
               <th className="th" style={{ color: "#fff" }}>Seller</th>
               <th className="th" style={{ color: "#fff", textAlign: "center" }}>Status</th>
               <th className="th" style={{ color: "#fff" }}>Last updated</th>
-              <th className="th" style={{ color: "#fff", textAlign: "center" }}>Action</th>
+              {!isLead && <th className="th" style={{ color: "#fff", textAlign: "center" }}>Action</th>}
             </tr>
           </thead>
           <tbody>
@@ -520,15 +528,17 @@ function AccountPanel() {
                     <StatusBadge status={st} />
                   </td>
                   <td className="td">{formatUpdatedAt(c.updated_at)}</td>
-                  <td className="td text-center">
-                    <button className="btn btn-primary" onClick={() => startEditingAccount(c)}>Edit</button>
-                  </td>
+                  {!isLead && (
+                    <td className="td text-center">
+                      <button className="btn btn-primary" onClick={() => startEditingAccount(c)}>Edit</button>
+                    </td>
+                  )}
                 </tr>
               );
             })}
             {table.totalRows === 0 && (
               <tr>
-                <td className="td" colSpan={6} style={{ color: "#64748b", textAlign: "center" }}>
+                <td className="td" colSpan={isLead ? 5 : 6} style={{ color: "#64748b", textAlign: "center" }}>
                   {accounts.length === 0 ? "Chưa có account nào" : "Không tìm thấy"}
                 </td>
               </tr>
@@ -559,6 +569,11 @@ function UserAccountsPanel({ sellerOptions }) {
   const [approvalSeller, setApprovalSeller] = useState("");
   const [approvalError, setApprovalError] = useState("");
   const [approving, setApproving] = useState(false);
+  const [teamMemberIds, setTeamMemberIds] = useState([]);
+  const [teamLoading, setTeamLoading] = useState(false);
+  const [teamLoadError, setTeamLoadError] = useState("");
+  const [teamPickerOpen, setTeamPickerOpen] = useState(false);
+  const [teamMemberSearch, setTeamMemberSearch] = useState("");
   const [form, setForm] = useState(EMPTY_USER_FORM);
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
@@ -581,8 +596,28 @@ function UserAccountsPanel({ sellerOptions }) {
   const closeUserModal = () => {
     setEditingId(null);
     setForm(EMPTY_USER_FORM);
+    setTeamMemberIds([]);
+    setTeamLoading(false);
+    setTeamLoadError("");
+    setTeamPickerOpen(false);
+    setTeamMemberSearch("");
     setError("");
   };
+
+  const loadLeadMembers = useCallback(async (leadUserId) => {
+    setTeamLoading(true);
+    setTeamLoadError("");
+    try {
+      const data = await apiFetch(`/auth/users/${leadUserId}/team-members`, { cacheTtlMs: 0 });
+      setTeamMemberIds((data.members || []).map((member) => String(member.id)));
+    } catch (requestError) {
+      const message = requestError.message || "Unable to load this Lead's team members";
+      setTeamLoadError(message);
+      setError(message);
+    } finally {
+      setTeamLoading(false);
+    }
+  }, []);
 
   const editUser = (user) => {
     setApprovalTarget(null);
@@ -596,20 +631,42 @@ function UserAccountsPanel({ sellerOptions }) {
       approval_status: user.approval_status || "approved",
       password: "",
     });
+    setTeamMemberIds([]);
+    setTeamLoadError("");
+    setTeamPickerOpen(false);
+    setTeamMemberSearch("");
     setError("");
     setMessage("");
+    if (user.role === "lead") void loadLeadMembers(user.id);
   };
 
   const createUser = () => {
     setApprovalTarget(null);
     setEditingId("new");
     setForm({ ...EMPTY_USER_FORM, approval_status: "approved" });
+    setTeamMemberIds([]);
+    setTeamLoading(false);
+    setTeamLoadError("");
+    setTeamPickerOpen(false);
+    setTeamMemberSearch("");
     setError("");
     setMessage("");
   };
 
   const updateField = (key, value) => {
-    setForm((prev) => ({ ...prev, [key]: value }));
+    if (key === "role") {
+      setTeamLoadError("");
+      if (value !== "lead") {
+        setTeamMemberIds([]);
+        setTeamPickerOpen(false);
+        setTeamMemberSearch("");
+      }
+    }
+    setForm((prev) => ({
+      ...prev,
+      [key]: value,
+      ...(key === "role" && value === "lead" ? { seller_name: "" } : {}),
+    }));
   };
 
   const saveUser = async (event) => {
@@ -626,6 +683,9 @@ function UserAccountsPanel({ sellerOptions }) {
       seller_name: form.seller_name.trim(),
       approval_status: form.approval_status,
     };
+    if (payload.role === "lead") {
+      payload.member_user_ids = teamMemberIds.map((memberId) => Number(memberId));
+    }
     if (!payload.full_name || !payload.username || !payload.email) {
       setError("Full name, username, and email are required");
       return;
@@ -741,6 +801,32 @@ function UserAccountsPanel({ sellerOptions }) {
       )
     : users;
   const pendingCount = users.filter((user) => user.approval_status === "pending").length;
+  const eligibleTeamMembers = users.filter((user) => (
+    user.role === "user"
+    && user.approval_status === "approved"
+    && user.seller_name
+    && String(user.id) !== String(editingId)
+  ));
+  const selectedTeamMemberCount = teamMemberIds.length;
+  const normalizedTeamMemberSearch = teamMemberSearch.trim().toLowerCase();
+  const visibleTeamMembers = normalizedTeamMemberSearch
+    ? eligibleTeamMembers.filter((member) => [
+        member.full_name,
+        member.username,
+        member.seller_name,
+      ].some((value) => String(value || "").toLowerCase().includes(normalizedTeamMemberSearch)))
+    : eligibleTeamMembers;
+  const toggleTeamMember = (memberId) => {
+    setTeamMemberIds((current) => (
+      current.includes(memberId)
+        ? current.filter((id) => id !== memberId)
+        : [...current, memberId]
+    ));
+  };
+  const toggleTeamMemberPicker = () => {
+    if (teamPickerOpen) setTeamMemberSearch("");
+    setTeamPickerOpen((open) => !open);
+  };
 
   return (
     <>
@@ -803,6 +889,7 @@ function UserAccountsPanel({ sellerOptions }) {
                 <span>Role</span>
                 <select className="select" value={form.role} onChange={(e) => updateField("role", e.target.value)}>
                   <option value="user">user</option>
+                  <option value="lead">lead</option>
                   <option value="admin">admin</option>
                 </select>
               </label>
@@ -814,11 +901,98 @@ function UserAccountsPanel({ sellerOptions }) {
                   placeholder="Seller name"
                   value={form.seller_name}
                   onChange={(e) => updateField("seller_name", e.target.value)}
+                  disabled={form.role === "lead"}
                 />
                 <datalist id="seller-name-options">
                   {sellerOptions.map((seller) => <option key={seller} value={seller} />)}
                 </datalist>
               </label>
+              {form.role === "lead" && (
+                <label className="manage-form-field manage-form-field-wide">
+                  <span>Team members</span>
+                  <div className="manage-member-picker">
+                    <button
+                      type="button"
+                      className="input manage-team-member-trigger"
+                      onClick={toggleTeamMemberPicker}
+                      disabled={teamLoading}
+                      aria-expanded={teamPickerOpen}
+                      aria-controls="lead-team-member-picker"
+                    >
+                      <span>{teamLoading ? "Loading members..." : `Select members (${selectedTeamMemberCount})`}</span>
+                      <span className="manage-team-member-caret" aria-hidden="true" />
+                    </button>
+                    {teamPickerOpen && (
+                      <div id="lead-team-member-picker" className="manage-team-member-panel">
+                        <div className="manage-team-member-panel-header">
+                          <input
+                            className="input manage-team-member-search"
+                            type="search"
+                            placeholder="Search member name..."
+                            value={teamMemberSearch}
+                            onChange={(event) => setTeamMemberSearch(event.target.value)}
+                            autoFocus
+                          />
+                        </div>
+                        <div className="manage-team-member-list">
+                          {visibleTeamMembers.map((member) => {
+                            const memberId = String(member.id);
+                            return (
+                              <label key={member.id} className="manage-team-member-option">
+                                <input
+                                  type="checkbox"
+                                  checked={teamMemberIds.includes(memberId)}
+                                  onChange={() => toggleTeamMember(memberId)}
+                                />
+                                <span>
+                                  <strong>{member.full_name || member.username}</strong> (@{member.username}) - {member.seller_name}
+                                </span>
+                              </label>
+                            );
+                          })}
+                          {visibleTeamMembers.length === 0 && (
+                            <div className="manage-team-member-empty">
+                              {eligibleTeamMembers.length === 0 ? "There are no approved seller users available." : "No members match your search."}
+                            </div>
+                          )}
+                        </div>
+                        <div className="manage-team-member-panel-footer">
+                          <button type="button" className="manage-team-member-done" onClick={toggleTeamMemberPicker}>
+                            Done
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <small className="manage-field-hint">
+                    Admin selects the approved users whose metrics this Lead can view.
+                  </small>
+                  <select
+                    hidden
+                    className="select manage-team-member-select"
+                    multiple
+                    size={Math.min(Math.max(eligibleTeamMembers.length, 3), 6)}
+                    value={teamMemberIds}
+                    onChange={(event) => {
+                      setTeamMemberIds(Array.from(event.target.selectedOptions, (option) => option.value));
+                    }}
+                    disabled={teamLoading}
+                    aria-label="Select members for this Lead"
+                  >
+                    {eligibleTeamMembers.map((member) => (
+                      <option key={member.id} value={member.id}>
+                        {member.full_name || member.username} (@{member.username}) — {member.seller_name}
+                      </option>
+                    ))}
+                  </select>
+                  <small className="manage-field-hint">
+                    Admin selects the approved users whose metrics this Lead can view. Hold Ctrl or ⌘ to select more than one.
+                  </small>
+                  {!teamLoading && eligibleTeamMembers.length === 0 && (
+                    <small className="manage-field-hint">There are no approved seller users available.</small>
+                  )}
+                </label>
+              )}
               <label className="manage-form-field">
                 <span>Approval</span>
                 <select className="select" value={form.approval_status} onChange={(e) => updateField("approval_status", e.target.value)}>
@@ -841,7 +1015,7 @@ function UserAccountsPanel({ sellerOptions }) {
             {error && <div className="manage-section-status error">{error}</div>}
             <div className="manage-modal-actions">
               <button type="button" className="btn-danger" onClick={closeUserModal}>Cancel</button>
-              <button className="btn btn-primary" type="submit" disabled={loading}>
+              <button className="btn btn-primary" type="submit" disabled={loading || teamLoading || Boolean(teamLoadError)}>
                 {loading ? "Saving..." : (editingId === "new" ? "Create user" : "Save changes")}
               </button>
             </div>

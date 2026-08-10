@@ -15,17 +15,23 @@ ALERT_SLA_HOURS = 72
 MAX_ALERT_NOTE_LENGTH = 2000
 
 
-def set_database_scope(db, seller_scope):
+def set_database_scope(db, seller_scope, lead_user_id=None):
     """Store the scope on the ORM session and apply it to this transaction.
 
     The database module reapplies this value whenever SQLAlchemy starts a new
     transaction, including after a commit checks out a different connection.
     """
     seller_scope = str(seller_scope or DENY_SCOPE)
+    lead_user_id = str(lead_user_id or "")
     db.info["seller_scope"] = seller_scope
+    db.info["lead_user_id"] = lead_user_id
     db.execute(
         text("SELECT set_config('app.seller_scope', :seller_scope, true)"),
         {"seller_scope": seller_scope},
+    )
+    db.execute(
+        text("SELECT set_config('app.lead_user_id', :lead_user_id, true)"),
+        {"lead_user_id": lead_user_id},
     )
 
 
@@ -65,6 +71,7 @@ def ensure_rbac_schema(db):
             ON CONFLICT (seller_name) DO NOTHING
         """))
         db.execute(text("UPDATE users SET seller_name = NULL WHERE TRIM(COALESCE(seller_name, '')) = ''"))
+        db.execute(text("UPDATE users SET role = 'user' WHERE role IS NULL OR role NOT IN ('admin', 'lead', 'user')"))
         db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"))
         db.execute(text("ALTER TABLE shops ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"))
 
@@ -144,6 +151,28 @@ def ensure_rbac_schema(db):
         """))
         db.execute(text("ALTER TABLE alert_events ALTER COLUMN deadline_at SET NOT NULL"))
         db.execute(text("""
+            CREATE TABLE IF NOT EXISTS lead_members (
+                lead_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                member_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (lead_user_id, member_user_id),
+                CONSTRAINT lead_members_not_self CHECK (lead_user_id <> member_user_id)
+            )
+        """))
+        db.execute(text("CREATE INDEX IF NOT EXISTS ix_lead_members_member ON lead_members (member_user_id)"))
+        db.execute(text("""
+            DELETE FROM lead_members membership
+            USING users lead, users member
+            WHERE membership.lead_user_id = lead.id
+              AND membership.member_user_id = member.id
+              AND (
+                  lead.role <> 'lead'
+                  OR member.role <> 'user'
+                  OR member.approval_status <> 'approved'
+                  OR member.seller_name IS NULL
+              )
+        """))
+        db.execute(text("""
             CREATE TABLE IF NOT EXISTS audit_logs (
                 id BIGSERIAL PRIMARY KEY,
                 actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -186,10 +215,9 @@ def ensure_rbac_schema(db):
                     ADD CONSTRAINT users_seller_fk FOREIGN KEY (seller_name)
                     REFERENCES sellers(seller_name) ON UPDATE CASCADE ON DELETE SET NULL;
                 END IF;
-                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_role_check') THEN
-                    ALTER TABLE users
-                    ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'user'));
-                END IF;
+                ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+                ALTER TABLE users
+                ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'lead', 'user'));
                 IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_approval_check') THEN
                     ALTER TABLE users
                     ADD CONSTRAINT users_approval_check CHECK (approval_status IN ('pending', 'approved'));
@@ -217,6 +245,15 @@ def ensure_rbac_schema(db):
                 USING (
                     current_setting('app.seller_scope', true) = '{ADMIN_SCOPE}'
                     OR user_name = current_setting('app.seller_scope', true)
+                    OR EXISTS (
+                        SELECT 1
+                        FROM lead_members membership
+                        JOIN users member ON member.id = membership.member_user_id
+                        WHERE membership.lead_user_id = NULLIF(current_setting('app.lead_user_id', true), '')::INTEGER
+                          AND member.role = 'user'
+                          AND member.approval_status = 'approved'
+                          AND member.seller_name = user_name
+                    )
                 )
                 WITH CHECK (
                     current_setting('app.seller_scope', true) = '{ADMIN_SCOPE}'
@@ -231,6 +268,15 @@ def ensure_rbac_schema(db):
             USING (
                 current_setting('app.seller_scope', true) = '{ADMIN_SCOPE}'
                 OR seller_name = current_setting('app.seller_scope', true)
+                OR EXISTS (
+                    SELECT 1
+                    FROM lead_members membership
+                    JOIN users member ON member.id = membership.member_user_id
+                    WHERE membership.lead_user_id = NULLIF(current_setting('app.lead_user_id', true), '')::INTEGER
+                      AND member.role = 'user'
+                      AND member.approval_status = 'approved'
+                      AND member.seller_name = seller_name
+                )
             )
             WITH CHECK (
                 current_setting('app.seller_scope', true) = '{ADMIN_SCOPE}'

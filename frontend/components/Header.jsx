@@ -32,6 +32,13 @@ function TabIcon({ name }) {
         <path d="M10 21h4" />
       </svg>
     ),
+    trending: (
+      <svg {...common}>
+        <path d="M4 18 10 12l4 4 6-9" />
+        <path d="M15 7h5v5" />
+        <circle cx="6" cy="18" r="2" />
+      </svg>
+    ),
     predict: (
       <svg {...common}>
         <path d="M4 18 10 12l4 4 6-9" />
@@ -115,7 +122,7 @@ function formatTabLabel(label) {
   return label.charAt(0) + label.slice(1).toLowerCase();
 }
 
-const PRIMARY_MOBILE_TABS = ["dashboard", "alerts", "predict", "report"];
+const PRIMARY_MOBILE_TABS = ["dashboard", "trending", "alerts", "predict"];
 
 export default function Header({ authUser, onLogout, onAuthUserChange }) {
   const { activeTab, setActiveTab } = useAppContext();

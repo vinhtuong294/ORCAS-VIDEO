@@ -21,6 +21,7 @@ export const USERS = [
 
 export const TABS = [
   { key: "dashboard", label: "DASHBOARD" },
+  { key: "trending", label: "TRENDING VIEW" },
   { key: "alerts", label: "ALERTS" },
   { key: "predict", label: "PREDICT" },
   // { key: "original", label: "ORIGINAL" },  // tạm ẩn — chưa dùng
@@ -39,6 +40,9 @@ export function isKnownTab(tabKey) {
 }
 
 export function canAccessTab(tabKey, authUser) {
+  if (authUser?.role === "lead") {
+    return ["dashboard", "trending", "alerts", "predict", "report", "videos", "orders", "shops"].includes(tabKey);
+  }
   return true;
 }
 

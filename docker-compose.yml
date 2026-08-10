@@ -32,10 +32,21 @@ services:
       DATABASE_URL: postgresql://${APP_DB_USER:-orcas_app}:${APP_DB_PASSWORD:?set APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-orcas_prod}
       TIKTOK_SCRAPER_BASE_URL: ${TIKTOK_SCRAPER_BASE_URL:-${MEDIA_CRAWLER_DOCKER_BASE_URL:-http://host.docker.internal:3000}}
       TIKTOK_SCRAPER_API_KEY: ${TIKTOK_SCRAPER_API_KEY:-}
+      TRENDING_BOT_ENABLED: ${TRENDING_BOT_ENABLED:-1}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
       - "${BACKEND_HOST_PORT:-8000}:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
     depends_on:
       postgres:
         condition: service_healthy

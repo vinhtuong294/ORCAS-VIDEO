@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from database import SessionLocal, get_db
-from routes.auth import scoped_user_filter, verify_token
+from routes.auth import is_lead, request_scope_cache_key, scoped_user_filter, verify_token, verify_writable
 from services.cache import cached_json
 from services.anomaly_service import detect_anomalies, CONFIG, _DETECTORS
 from services.rbac_service import (
@@ -48,7 +48,7 @@ def get_alerts(
     db=Depends(get_db),
 ):
     type_list = [t.strip() for t in types.split(",")] if types else None
-    scoped_user_name = scoped_user_filter(payload, user_name)
+    scoped_user_name = scoped_user_filter(payload, user_name, db)
     try:
         filters = {
             "user_name": scoped_user_name,
@@ -58,13 +58,14 @@ def get_alerts(
             "min_severity": min_severity,
         }
         result = cached_json(
-            ("alerts", scoped_user_name, shop_name, creator_name, tuple(type_list or []), min_severity),
+            ("alerts", request_scope_cache_key(payload), scoped_user_name, shop_name, creator_name, tuple(type_list or []), min_severity),
             300,
             lambda: detect_anomalies(db, **filters),
-            stale_while_revalidate=True,
-            background_factory=lambda: _detect_alerts_in_new_session(**filters),
+            stale_while_revalidate=not is_lead(payload),
+            background_factory=None if is_lead(payload) else lambda: _detect_alerts_in_new_session(**filters),
         )
-        persist_alert_events(db, result.get("alerts") or [], fallback_seller=payload.get("seller_name"))
+        if not is_lead(payload):
+            persist_alert_events(db, result.get("alerts") or [], fallback_seller=payload.get("seller_name"))
         seller_names = [value.strip() for value in (scoped_user_name or "").split(",") if value.strip()]
         alerts = list_alert_events(
             db,
@@ -113,7 +114,7 @@ def list_alert_types(_payload=Depends(verify_token)):
 
 
 @router.post("/state")
-def update_alert_state(body: AlertStatusRequest, payload=Depends(verify_token), db=Depends(get_db)):
+def update_alert_state(body: AlertStatusRequest, payload=Depends(verify_writable), db=Depends(get_db)):
     alert_key = body.alert_key.strip()
     if not alert_key or len(alert_key) > 1000:
         raise HTTPException(status_code=400, detail="Invalid alert key")
@@ -147,7 +148,7 @@ def update_alert_state(body: AlertStatusRequest, payload=Depends(verify_token), 
 
 
 @router.post("/dismiss")
-def dismiss_alert_route(body: AlertStateRequest, payload=Depends(verify_token), db=Depends(get_db)):
+def dismiss_alert_route(body: AlertStateRequest, payload=Depends(verify_writable), db=Depends(get_db)):
     alert_key = body.alert_key.strip()
     if not alert_key or len(alert_key) > 1000:
         raise HTTPException(status_code=400, detail="Invalid alert key")
@@ -181,7 +182,7 @@ def dismiss_alert_route(body: AlertStateRequest, payload=Depends(verify_token), 
 
 
 @router.delete("/dismiss")
-def restore_alert_route(body: AlertStateRequest, payload=Depends(verify_token), db=Depends(get_db)):
+def restore_alert_route(body: AlertStateRequest, payload=Depends(verify_writable), db=Depends(get_db)):
     alert_key = body.alert_key.strip()
     if not alert_key or len(alert_key) > 1000:
         raise HTTPException(status_code=400, detail="Invalid alert key")

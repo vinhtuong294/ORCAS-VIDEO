@@ -70,11 +70,11 @@ function getReportingDateTime(value) {
   );
 }
 
-export function formatReportingDateTime(value, locale = "en-US") {
+export function formatReportingDateTime(value, locale = "en-US", options = {}) {
   const reportingDate = getReportingDateTime(value);
   if (!reportingDate) return "";
 
-  return reportingDate.toLocaleString(locale, { timeZone: "UTC" });
+  return reportingDate.toLocaleString(locale, { timeZone: "UTC", ...options });
 }
 
 export function formatReportingTime(value, locale = "en-US") {

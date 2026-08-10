@@ -68,7 +68,9 @@ export default function PeriodFilter({
   onCustomEndDateChange,
   includeTodayUS = false,
   includeCurrentUSWeek = false,
+  allTimeLabel = "All time",
   minWidth = 180,
+  todayDateOverride = "",
   style = {},
 }) {
   const [isOpen, setIsOpen] = React.useState(false);
@@ -89,10 +91,16 @@ export default function PeriodFilter({
       { value: "30", label: "Last 30 days" },
       { value: reportingMonth, label: "This month" },
       { value: previousReportingMonth, label: "Last month" },
-      { value: "ALL", label: "All Time" }
+      { value: "ALL", label: allTimeLabel }
     );
     return options;
-  }, [includeCurrentUSWeek, includeTodayUS, previousReportingMonth, reportingMonth]);
+  }, [
+    allTimeLabel,
+    includeCurrentUSWeek,
+    includeTodayUS,
+    previousReportingMonth,
+    reportingMonth,
+  ]);
 
   const isSupportedValue = presets.some((preset) => preset.value === value) || MONTH_VALUE_PATTERN.test(value || "");
   const selectedValue = isSupportedValue ? value : "7";
@@ -101,9 +109,19 @@ export default function PeriodFilter({
     if (value && !isSupportedValue) onChange?.("7");
   }, [isSupportedValue, onChange, value]);
 
+  const resolvePeriodRange = React.useCallback((periodValue) => {
+    if (periodValue === TODAY_US_PERIOD && dateKeyToDate(todayDateOverride)) {
+      return {
+        startDate: todayDateOverride,
+        endDate: todayDateOverride,
+      };
+    }
+    return getPeriodDateRange(dates, periodValue, customStartDate, customEndDate);
+  }, [customEndDate, customStartDate, dates, todayDateOverride]);
+
   const activeRange = React.useMemo(
-    () => getPeriodDateRange(dates, selectedValue, customStartDate, customEndDate),
-    [customEndDate, customStartDate, dates, selectedValue]
+    () => resolvePeriodRange(selectedValue),
+    [resolvePeriodRange, selectedValue]
   );
   const activePreset = presets.find((preset) => preset.value === selectedValue);
   const activeLabel = activePreset?.label || (MONTH_VALUE_PATTERN.test(selectedValue)
@@ -199,7 +217,7 @@ export default function PeriodFilter({
       onCustomEndDateChange?.(activeRange.endDate);
     }
 
-    const nextRange = getPeriodDateRange(dates, presetValue, customStartDate, customEndDate);
+    const nextRange = resolvePeriodRange(presetValue);
     setVisibleMonth(dateKeyToDate(nextRange.startDate) || initialMonth);
     onChange?.(presetValue);
   };
@@ -219,7 +237,7 @@ export default function PeriodFilter({
       className="period-picker-popover"
       style={popoverStyle}
       role="dialog"
-      aria-label={`${label} date range picker`}
+      aria-label={`${label} picker`}
     >
       <aside className="period-picker-sidebar">
         <div className="period-picker-sidebar-title">Quick ranges</div>

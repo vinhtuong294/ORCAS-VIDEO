@@ -19,14 +19,17 @@ from routes.auth import (
     UserApprovalRequest,
     _hash_reset_token,
     _validate_account_seller_assignment,
+    _validate_role,
     forgot_password,
     hash_password,
     login,
+    request_scope_cache_key,
     register,
     require_shop_access,
     reset_password,
     scoped_user_filter,
     update_user_approval,
+    verify_writable,
     verify_password,
     verify_token,
 )
@@ -149,7 +152,10 @@ PROTECTED_REQUESTS = [
     ("GET", "/videos/original-summary", {}),
     ("GET", "/videos/original-detail", {}),
     ("GET", "/reports/summary", {}),
+    ("GET", "/reports/entity-analytics?entity_type=product&entity_id=product-1", {}),
+    ("GET", "/trending/videos/7659674886201281805/history?hours=24", {}),
     ("GET", "/reports/export", {}),
+    ("GET", "/auth/users/1/team-members", {}),
     ("POST", "/media/video/prefetch", {"json": {"tokens": ["signed-token"]}}),
     ("POST", "/ai/chat", {"json": {"message": "hello"}}),
     ("GET", "/predict/by-creator", {}),
@@ -211,6 +217,78 @@ def test_member_report_is_forced_to_assigned_seller(monkeypatch):
     assert captured["user_name"] == "SellerA"
 
 
+def test_member_entity_analytics_is_forced_to_assigned_seller(monkeypatch):
+    captured = {}
+    app.dependency_overrides[verify_token] = lambda: {
+        "sub": "member-a",
+        "role": "user",
+        "seller_name": "SellerA",
+    }
+    app.dependency_overrides[get_db] = lambda: object()
+    def fake_cached_json(key, _ttl, loader):
+        captured["cache_key"] = key
+        return loader()
+
+    monkeypatch.setattr(reports_routes, "cached_json", fake_cached_json)
+
+    def fake_entity_analytics(_db, **kwargs):
+        captured.update(kwargs)
+        return {"entity": {"type": "product", "id": "product-1"}, "daily": []}
+
+    monkeypatch.setattr(reports_routes, "get_entity_analytics", fake_entity_analytics)
+    client = TestClient(app)
+
+    response = client.get(
+        (
+            "/reports/entity-analytics?entity_type=product&entity_id=product-1"
+            "&shop_name=Shop%20A&creator_name=Creator%20A&range_mode=LIFETIME"
+        ),
+        headers={"Authorization": "Bearer test-token"},
+    )
+
+    assert response.status_code == 200
+    assert captured["user_name"] == "SellerA"
+    assert captured["shop_name"] == "Shop A"
+    assert captured["creator_name"] is None
+    assert captured["range_mode"] == "lifetime"
+    assert captured["start_date"] is None
+    assert captured["end_date"] is None
+    assert captured["cache_key"][0] == "entity_analytics_v4"
+    assert "lifetime" in captured["cache_key"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "range_mode=forever",
+        "range_mode=lifetime&start_date=2026-07-01",
+    ],
+)
+def test_entity_analytics_rejects_invalid_range_mode_requests(monkeypatch, query):
+    app.dependency_overrides[verify_token] = lambda: {
+        "sub": "member-a",
+        "role": "user",
+        "seller_name": "SellerA",
+    }
+    app.dependency_overrides[get_db] = lambda: object()
+    monkeypatch.setattr(
+        reports_routes,
+        "cached_json",
+        lambda _key, _ttl, loader: loader(),
+    )
+    client = TestClient(app)
+
+    response = client.get(
+        (
+            "/reports/entity-analytics?entity_type=product&entity_id=product-1"
+            f"&{query}"
+        ),
+        headers={"Authorization": "Bearer test-token"},
+    )
+
+    assert response.status_code == 400
+
+
 def test_member_report_rejects_foreign_seller_filter():
     app.dependency_overrides[verify_token] = lambda: {
         "sub": "member-a",
@@ -246,6 +324,20 @@ def test_member_cannot_export_report():
     assert response.status_code == 403
 
 
+def test_lead_cannot_manage_team_members():
+    app.dependency_overrides[verify_token] = lambda: {
+        "sub": "lead-a",
+        "user_id": 17,
+        "role": "lead",
+        "seller_name": "",
+    }
+    client = TestClient(app)
+
+    response = client.get("/auth/users/17/team-members", headers={"Authorization": "Bearer test-token"})
+
+    assert response.status_code == 403
+
+
 def test_user_role_can_access_ai_partner_chat(monkeypatch):
     app.dependency_overrides[verify_token] = lambda: {"sub": "tester", "role": "user", "seller_name": "tester"}
     app.dependency_overrides[get_db] = lambda: object()
@@ -267,6 +359,7 @@ def test_user_role_can_access_ai_partner_chat(monkeypatch):
 
 
 def test_register_requires_email_field():
+    app.dependency_overrides[get_db] = lambda: object()
     client = TestClient(app)
 
     response = client.post(
@@ -317,6 +410,23 @@ def test_admin_scope_keeps_requested_filter():
 
     assert scoped_user_filter(payload) is None
     assert scoped_user_filter(payload, "SellerB") == "SellerB"
+
+
+def test_lead_is_read_only_and_has_no_direct_seller_scope():
+    payload = {"sub": "lead-a", "user_id": 17, "role": "lead", "seller_name": ""}
+
+    assert _validate_role("lead") == "lead"
+    assert _validate_account_seller_assignment(object(), "lead", None, "approved") is None
+    assert scoped_user_filter(payload) is None
+    assert request_scope_cache_key(payload) == "lead:17"
+
+    with pytest.raises(HTTPException) as exc:
+        _validate_account_seller_assignment(object(), "lead", "SellerA", "approved")
+    assert exc.value.status_code == 400
+
+    with pytest.raises(HTTPException) as exc:
+        verify_writable(payload)
+    assert exc.value.status_code == 403
 
 
 class FakeShopAccessDb:

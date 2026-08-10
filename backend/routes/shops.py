@@ -8,11 +8,13 @@ from database import get_db
 from models.product import ShopCreate
 from routes.auth import (
     is_admin,
+    request_scope_cache_key,
     require_seller_scope,
     require_shop_access,
     scoped_user_filter,
     verify_admin,
     verify_token,
+    verify_writable,
 )
 from services.cache import cached_json
 from services.rbac_service import ensure_seller_record, record_audit
@@ -42,7 +44,11 @@ router = APIRouter(tags=["shops"])
 def get_shops(payload=Depends(verify_token), db=Depends(get_db)):
     try:
         scoped_user_name = scoped_user_filter(payload)
-        return cached_json(("shops", scoped_user_name or "all"), 300, lambda: list_shops(db, user_name=scoped_user_name))
+        return cached_json(
+            ("shops", request_scope_cache_key(payload), scoped_user_name or "all"),
+            300,
+            lambda: list_shops(db, user_name=scoped_user_name),
+        )
     except HTTPException:
         raise
     except Exception as e:
@@ -51,7 +57,7 @@ def get_shops(payload=Depends(verify_token), db=Depends(get_db)):
 
 
 @router.post("/shops")
-def create_shop(shop_data: ShopCreate, payload=Depends(verify_token), db=Depends(get_db)):
+def create_shop(shop_data: ShopCreate, payload=Depends(verify_writable), db=Depends(get_db)):
     try:
         existing = db.execute(
             text("SELECT user_name FROM shops WHERE shop_name = :shop_name"),
@@ -83,7 +89,7 @@ def create_shop(shop_data: ShopCreate, payload=Depends(verify_token), db=Depends
 
 
 @router.delete("/shops")
-def remove_shop(shop_name: str, payload=Depends(verify_token), db=Depends(get_db)):
+def remove_shop(shop_name: str, payload=Depends(verify_writable), db=Depends(get_db)):
     try:
         owner = require_shop_access(db, payload, shop_name)
         result = delete_shop(db, shop_name)
@@ -140,7 +146,7 @@ def patch_shop_details(
 
 
 @router.patch("/shops/status")
-def patch_shop_status(shop_name: str, body: ShopStatusUpdate, payload=Depends(verify_token), db=Depends(get_db)):
+def patch_shop_status(shop_name: str, body: ShopStatusUpdate, payload=Depends(verify_writable), db=Depends(get_db)):
     if body.status not in ("active", "pending", "die"):
         raise HTTPException(status_code=400, detail="Invalid status")
     require_shop_access(db, payload, shop_name)

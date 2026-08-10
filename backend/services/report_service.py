@@ -358,6 +358,7 @@ def get_report_summary(
             t.shop_name,
             t.creator_name,
             t.product,
+            MAX(NULLIF(TRIM(CAST(t.product_id AS TEXT)), '')) AS product_id,
             t.video_id,
             MAX(t.video_info) AS video_info,
             MIN(CAST(t.time AS DATE)) AS post_date,

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from database import get_db
-from routes.auth import require_shop_access, scoped_user_filter, verify_admin, verify_token
+from routes.auth import require_shop_access, request_scope_cache_key, scoped_user_filter, verify_admin, verify_token, verify_writable
 from services.cache import cached_json, clear_cache
 from services.ai_service import analyze_insight, chat_with_ai, get_daily_insights, analyze_product_trend
 from services.ai.trend_feedback import save_trend_feedback
@@ -67,6 +67,7 @@ def daily_insights(period: str = "weekly", payload=Depends(verify_token), db=Dep
         key = (
             "ai_daily_insights",
             _DAILY_INSIGHTS_CACHE_VERSION,
+            request_scope_cache_key(payload),
             scoped_user_name or "all",
             period,
             date.today().isoformat(),
@@ -88,10 +89,11 @@ def analyze(req: AnalyzeRequest, payload=Depends(verify_token), db=Depends(get_d
         if isinstance(item, dict):
             if item.get("shop_name"):
                 require_shop_access(db, payload, item["shop_name"])
-            scoped_user_filter(payload, item.get("user_name"))
+            scoped_user_filter(payload, item.get("user_name"), db)
         # Cùng 1 mục trong cùng 1 ngày -> trả lại đúng câu đã sinh (không đổi mỗi lần ấn).
         key = (
             "ai_analyze",
+            request_scope_cache_key(payload),
             scoped_user_filter(payload) or "all",
             date.today().isoformat(),
             json.dumps(insight, sort_keys=True, ensure_ascii=False, default=str),
@@ -108,7 +110,7 @@ def analyze_product_trend_route(req: TrendRequest, payload=Depends(verify_token)
     """Phân tích TÊN sản phẩm để giải thích vì sao đang trend. Không truyền product
     -> tự lấy sản phẩm hot nhất (cho chip AI Partner). Ổn định theo ngày (cache 24h)."""
     try:
-        scoped_user_name = scoped_user_filter(payload, req.user_name)
+        scoped_user_name = scoped_user_filter(payload, req.user_name, db)
         if req.shop_name:
             require_shop_access(db, payload, req.shop_name)
         key = (
@@ -117,6 +119,7 @@ def analyze_product_trend_route(req: TrendRequest, payload=Depends(verify_token)
             date.today().isoformat(),
             req.product_id or req.product or "__top__",
             req.shop_name or "",
+            request_scope_cache_key(payload),
             scoped_user_name or "",
         )
         return cached_json(
@@ -133,9 +136,9 @@ def analyze_product_trend_route(req: TrendRequest, payload=Depends(verify_token)
 
 
 @router.post("/trend-feedback")
-def trend_feedback(req: TrendFeedbackRequest, payload=Depends(verify_token), db=Depends(get_db)):
+def trend_feedback(req: TrendFeedbackRequest, payload=Depends(verify_writable), db=Depends(get_db)):
     try:
-        scoped_user_name = scoped_user_filter(payload, req.user_name)
+        scoped_user_name = scoped_user_filter(payload, req.user_name, db)
         if req.shop_name:
             require_shop_access(db, payload, req.shop_name)
         data = req.model_dump()

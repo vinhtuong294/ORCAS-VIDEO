@@ -11,8 +11,9 @@ import PeriodFilter from "../shared/PeriodFilter";
 import SearchableSelect from "../shared/SearchableSelect";
 import { SortableHeader, TablePagination } from "../shared/TableControls";
 import { UI_COLORS } from "../../utils/semanticColors";
-import MediaThumbnail from "../shared/MediaThumbnail";
-import { ExternalLink } from "lucide-react";
+import MediaIdentityCell from "../shared/MediaIdentityCell";
+import ProductReferenceCell from "../shared/ProductReferenceCell";
+import EntityAnalyticsDrawer from "../analytics/EntityAnalyticsDrawer";
 
 const numberFmt = new Intl.NumberFormat("en-US");
 const moneyFmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
@@ -65,6 +66,7 @@ export default function ReportTab() {
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
+  const [analyticsSelection, setAnalyticsSelection] = useState(null);
 
   const dates = dbStatus?.dates || [];
   const { startDate, endDate } = useMemo(
@@ -194,7 +196,7 @@ export default function ReportTab() {
           emptyText="No daily data."
           columns={[
             ["report_date", "Date"],
-            ["videos_posted", "Videos"],
+            ["videos_posted", "Videos posted"],
             ["active_creators", "Accounts"],
             ["active_shops", "Shops"],
             ["total_views", "Views"],
@@ -217,7 +219,7 @@ export default function ReportTab() {
               ["seller", "Seller"],
               ["active_shops", "Shops"],
               ["active_creators", "Accounts"],
-              ["videos_posted", "Videos"],
+              ["videos_posted", "Videos posted"],
               ["total_views", "Views"],
               ["total_orders", "Orders"],
               ["total_items_sold", "Sold"],
@@ -231,6 +233,7 @@ export default function ReportTab() {
       <ReportTable
         title="Top Products"
         mediaType="product"
+        onViewAnalytics={(entity) => setAnalyticsSelection({ entityType: "product", entity })}
         loading={loading}
         emptyText="No product data."
         columns={[
@@ -238,7 +241,7 @@ export default function ReportTab() {
           ["shop_name", "Shop"],
           ["creator_name", "Account"],
           ["product", "Product"],
-          ["video_count", "Videos"],
+          ["video_count", "Videos observed"],
           ["total_views", "Views"],
           ["total_orders", "Orders"],
           ["total_items_sold", "Sold"],
@@ -253,10 +256,11 @@ export default function ReportTab() {
       <ReportTable
         title="Top Videos"
         mediaType="video"
+        onViewAnalytics={(entity) => setAnalyticsSelection({ entityType: "video", entity })}
         loading={loading}
         emptyText="No video data."
         columns={[
-          ["video_id", "Video ID"],
+          ["video_id", "Video"],
           ["seller", "Seller"],
           ["shop_name", "Shop"],
           ["creator_name", "Account"],
@@ -273,6 +277,13 @@ export default function ReportTab() {
         ]}
         rows={topVideos}
       />
+      {analyticsSelection && (
+        <EntityAnalyticsDrawer
+          entityType={analyticsSelection.entityType}
+          entity={analyticsSelection.entity}
+          onClose={() => setAnalyticsSelection(null)}
+        />
+      )}
     </div>
   );
 }
@@ -292,7 +303,7 @@ function ReportKpi({ label, value, accent, delta }) {
   );
 }
 
-function ReportTable({ title, columns, rows, loading, emptyText, mediaType = "" }) {
+function ReportTable({ title, columns, rows, loading, emptyText, mediaType = "", onViewAnalytics = null }) {
   const sortAccessors = useMemo(
     () => Object.fromEntries(
       columns
@@ -306,23 +317,39 @@ function ReportTable({ title, columns, rows, loading, emptyText, mediaType = "" 
     sortAccessors,
     resetKey: `${title}-${rows.length}`,
   });
-  const mediaItems = useMemo(
-    () => mediaType
-      ? table.pageRows.map((row) => ({
+  const mediaItems = useMemo(() => {
+    if (!mediaType) return [];
+    return table.pageRows.flatMap((row) => {
+      const items = [];
+      const primaryEntityId = mediaType === "video" ? row.video_id : row.product_id;
+      if (primaryEntityId) {
+        items.push({
           entity_type: mediaType,
-          entity_id: mediaType === "video" ? row.video_id : row.product_id,
+          entity_id: primaryEntityId,
           user_name: row.seller,
           shop_name: row.shop_name,
-        }))
-      : [],
-    [mediaType, table.pageRows]
-  );
+        });
+      }
+      if (mediaType === "video" && row.product_id) {
+        items.push({
+          entity_type: "product",
+          entity_id: row.product_id,
+          user_name: row.seller,
+          shop_name: row.shop_name,
+        });
+      }
+      return items;
+    });
+  }, [mediaType, table.pageRows]);
   const { getAsset: getMediaAsset, loading: mediaLoading } = useMediaAssets(mediaItems, {
     enabled: Boolean(mediaType),
   });
   const videoPrefetchAssets = useMemo(
     () => mediaType === "video"
-      ? mediaItems.map((item) => getMediaAsset(item)).filter(Boolean)
+      ? mediaItems
+          .filter((item) => item.entity_type === "video")
+          .map((item) => getMediaAsset(item))
+          .filter(Boolean)
       : [],
     [getMediaAsset, mediaItems, mediaType]
   );
@@ -365,6 +392,15 @@ function ReportTable({ title, columns, rows, loading, emptyText, mediaType = "" 
                   shop_name: row.shop_name,
                 } : null;
                 const mediaAsset = mediaIdentity ? getMediaAsset(mediaIdentity) : null;
+                const productMediaIdentity = mediaType === "video" && row.product_id ? {
+                  entity_type: "product",
+                  entity_id: row.product_id,
+                  user_name: row.seller,
+                  shop_name: row.shop_name,
+                } : null;
+                const productMediaAsset = productMediaIdentity
+                  ? getMediaAsset(productMediaIdentity)
+                  : null;
 
                 return (
                   <tr key={`${mediaType || title}-${row.video_id || row.product_id || index}`} className="tr-hover">
@@ -372,69 +408,46 @@ function ReportTable({ title, columns, rows, loading, emptyText, mediaType = "" 
                       if (mediaType === "product" && key === "product") {
                         return (
                           <td key={key} className="td report-media-cell">
-                            <div className="media-identity-cell media-identity-cell--product">
-                              <MediaThumbnail
-                                asset={mediaAsset}
-                                entityType="product"
-                                loading={mediaLoading && !mediaAsset}
-                                alt=""
-                                previewLabel={row.product}
-                                sourceLabel="Open product"
-                                unavailableLabel="No catalog image"
-                              />
-                              <div className="media-identity-cell__body">
-                                <span className="media-identity-cell__title">{row.product}</span>
-                                {row.product_id && (
-                                  mediaAsset?.canonical_url ? (
-                                    <a
-                                      className="media-identity-cell__source"
-                                      href={mediaAsset.canonical_url}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      referrerPolicy="no-referrer"
-                                      title="Open product page"
-                                    >
-                                      {row.product_id}
-                                      <ExternalLink size={11} strokeWidth={2} aria-hidden="true" />
-                                    </a>
-                                  ) : (
-                                    <span className="media-identity-cell__id">{row.product_id}</span>
-                                  )
-                                )}
-                              </div>
-                            </div>
+                            <MediaIdentityCell
+                              asset={mediaAsset}
+                              entityType="product"
+                              entityId={row.product_id}
+                              loading={mediaLoading && !mediaAsset}
+                              title={row.product}
+                              onViewAnalytics={
+                                onViewAnalytics ? () => onViewAnalytics(row) : null
+                              }
+                            />
                           </td>
                         );
                       }
 
                       if (mediaType === "video" && key === "video_id") {
                         return (
-                          <td key={key} className="td report-media-cell report-media-cell--video">
-                            <div className="media-identity-cell media-identity-cell--video">
-                              <MediaThumbnail
-                                asset={mediaAsset}
-                                entityType="video"
-                                loading={mediaLoading && !mediaAsset}
-                                alt=""
-                                previewLabel={row.video_info || `Video ${row.video_id}`}
-                                sourceLabel="Open TikTok"
-                              />
-                              <div className="media-identity-cell__body">
-                                <span className="media-identity-cell__title media-identity-cell__title--id">{row.video_id}</span>
-                                {mediaAsset?.canonical_url && (
-                                  <a
-                                    className="media-identity-cell__source"
-                                    href={mediaAsset.canonical_url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    referrerPolicy="no-referrer"
-                                  >
-                                    Open TikTok
-                                    <ExternalLink size={12} strokeWidth={2} aria-hidden="true" />
-                                  </a>
-                                )}
-                              </div>
-                            </div>
+                          <td key={key} className="td report-media-cell">
+                            <MediaIdentityCell
+                              asset={mediaAsset}
+                              entityType="video"
+                              entityId={row.video_id}
+                              loading={mediaLoading && !mediaAsset}
+                              title={row.video_info || row.video_title}
+                              onViewAnalytics={
+                                onViewAnalytics ? () => onViewAnalytics(row) : null
+                              }
+                            />
+                          </td>
+                        );
+                      }
+
+                      if (mediaType === "video" && key === "product") {
+                        return (
+                          <td key={key} className="td report-product-reference-cell">
+                            <ProductReferenceCell
+                              product={row.product}
+                              productId={row.product_id}
+                              asset={productMediaAsset}
+                              loading={Boolean(row.product_id) && mediaLoading && !productMediaAsset}
+                            />
                           </td>
                         );
                       }

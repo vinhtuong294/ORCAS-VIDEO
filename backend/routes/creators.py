@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from database import get_db
-from routes.auth import require_shop_access, scoped_user_filter, verify_admin, verify_token
+from routes.auth import require_shop_access, request_scope_cache_key, scoped_user_filter, verify_admin, verify_token, verify_writable
 from services.cache import cached_json, clear_cache
 from services.rbac_service import record_audit
 from services.creator_service import (
@@ -30,7 +30,11 @@ def list_creators(payload=Depends(verify_token), db=Depends(get_db)):
 @router.get("/creators/data-status")
 def creators_data_status(payload=Depends(verify_token), db=Depends(get_db)):
     scoped_user_name = scoped_user_filter(payload)
-    return cached_json(("creators_data_status", scoped_user_name or "all"), 300, lambda: get_data_status(db, user_name=scoped_user_name))
+    return cached_json(
+        ("creators_data_status", request_scope_cache_key(payload), scoped_user_name or "all"),
+        300,
+        lambda: get_data_status(db, user_name=scoped_user_name),
+    )
 
 
 @router.get("/creators/export")
@@ -48,7 +52,11 @@ def creators_rebuild_status(_admin=Depends(verify_admin), db=Depends(get_db)):
 @router.get("/creators/status")
 def get_creators_status(payload=Depends(verify_token), db=Depends(get_db)):
     scoped_user_name = scoped_user_filter(payload)
-    return cached_json(("creators_status", scoped_user_name or "all"), 300, lambda: list_creators_status(db, user_name=scoped_user_name))
+    return cached_json(
+        ("creators_status", request_scope_cache_key(payload), scoped_user_name or "all"),
+        300,
+        lambda: list_creators_status(db, user_name=scoped_user_name),
+    )
 
 
 @router.patch("/creators/status")
@@ -56,7 +64,7 @@ def patch_creator_status(
     creator_name: str,
     shop_name: str,
     body: CreatorStatusUpdate,
-    payload=Depends(verify_token),
+    payload=Depends(verify_writable),
     db=Depends(get_db),
 ):
     if body.status not in ("active", "die"):

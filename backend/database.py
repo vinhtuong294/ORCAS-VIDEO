@@ -24,9 +24,14 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 @event.listens_for(Session, "after_begin")
 def _apply_database_scope(session, _transaction, connection):
     scope = str(session.info.get("seller_scope") or DENY_SCOPE)
+    lead_user_id = str(session.info.get("lead_user_id") or "")
     connection.execute(
         text("SELECT set_config('app.seller_scope', :seller_scope, true)"),
         {"seller_scope": scope},
+    )
+    connection.execute(
+        text("SELECT set_config('app.lead_user_id', :lead_user_id, true)"),
+        {"lead_user_id": lead_user_id},
     )
 
 def get_db():
@@ -39,4 +44,5 @@ def get_db():
     finally:
         db.rollback()
         db.info["seller_scope"] = DENY_SCOPE
+        db.info["lead_user_id"] = ""
         db.close()

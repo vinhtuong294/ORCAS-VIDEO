@@ -21,11 +21,13 @@ from sqlalchemy.orm import Session
 from database import get_db
 from services.rbac_service import (
     ADMIN_SCOPE,
+    DENY_SCOPE,
     ensure_rbac_schema,
     list_sellers,
     record_audit,
     set_database_scope,
 )
+from services.cache import clear_cache
 
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -37,7 +39,7 @@ ALGORITHM = "HS256"
 EXPIRE_DAYS = 30
 bearer_scheme = HTTPBearer(auto_error=True)
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-VALID_ROLES = {"admin", "user"}
+VALID_ROLES = {"admin", "lead", "user"}
 VALID_APPROVAL_STATUSES = {"pending", "approved"}
 _users_schema_ready = set()
 _users_schema_lock = threading.Lock()
@@ -171,6 +173,10 @@ def _validate_account_seller_assignment(
     create_missing: bool = False,
 ) -> Optional[str]:
     seller_name = _validate_seller_name(seller_name)
+    if role == "lead":
+        if seller_name:
+            raise HTTPException(status_code=400, detail="Lead accounts cannot be assigned to a seller")
+        return None
     if role == "user" and approval_status == "approved" and not seller_name:
         raise HTTPException(status_code=400, detail="Approved seller accounts must be assigned to a seller")
     if seller_name:
@@ -236,6 +242,7 @@ def _issue_token(user):
     approval_status = getattr(user, "approval_status", None) or "approved"
     seller_name = getattr(user, "seller_name", None) or ""
     payload = {
+        "user_id": user.id,
         "sub": user.username,
         "full_name": user.full_name,
         "email": user.email,
@@ -246,6 +253,7 @@ def _issue_token(user):
     }
     token = jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
     return {
+        "user_id": user.id,
         "token": token,
         "username": user.username,
         "full_name": user.full_name,
@@ -260,6 +268,10 @@ def is_admin(payload) -> bool:
     return (payload or {}).get("role") == "admin"
 
 
+def is_lead(payload) -> bool:
+    return (payload or {}).get("role") == "lead"
+
+
 def scoped_seller_name(payload) -> str:
     return ((payload or {}).get("seller_name") or (payload or {}).get("sub") or "").strip()
 
@@ -271,9 +283,43 @@ def require_seller_scope(payload) -> str:
     return seller_name
 
 
-def scoped_user_filter(payload, requested_user_name: Optional[str] = None) -> Optional[str]:
+def scoped_user_filter(
+    payload,
+    requested_user_name: Optional[str] = None,
+    db: Optional[Session] = None,
+) -> Optional[str]:
     if is_admin(payload):
         return requested_user_name
+
+    if is_lead(payload):
+        requested = [
+            value.strip()
+            for value in str(requested_user_name or "").split(",")
+            if value.strip()
+        ]
+        if not requested:
+            return None
+        if db is None:
+            raise HTTPException(status_code=403, detail="Lead member scope could not be verified")
+        lead_user_id = (payload or {}).get("user_id")
+        allowed_rows = db.execute(text("""
+            SELECT member.seller_name
+            FROM lead_members membership
+            JOIN users member ON member.id = membership.member_user_id
+            WHERE membership.lead_user_id = :lead_user_id
+              AND member.role = 'user'
+              AND member.approval_status = 'approved'
+              AND member.seller_name IS NOT NULL
+        """), {"lead_user_id": lead_user_id}).fetchall()
+        allowed = {
+            str(row[0]).strip().casefold(): str(row[0]).strip()
+            for row in allowed_rows
+            if row and row[0]
+        }
+        unknown = [value for value in requested if value.casefold() not in allowed]
+        if unknown:
+            raise HTTPException(status_code=403, detail="You can only access your assigned team data")
+        return ",".join(allowed[value.casefold()] for value in requested)
 
     seller_name = require_seller_scope(payload)
     requested = [
@@ -295,6 +341,10 @@ def require_shop_access(db: Session, payload, shop_name: str) -> str:
         raise HTTPException(status_code=404, detail="Shop not found")
 
     owner = str(row[0] or "").strip()
+    if is_lead(payload):
+        # Row-level security already limits this lookup to shops owned by the
+        # Lead's assigned team. Leads never receive write access below.
+        return owner
     if not is_admin(payload) and owner.casefold() != require_seller_scope(payload).casefold():
         raise HTTPException(status_code=403, detail="You can only access your own shops")
     return owner
@@ -304,6 +354,27 @@ def _require_admin_payload(payload):
     if not is_admin(payload):
         raise HTTPException(status_code=403, detail="Chỉ admin mới có quyền truy cập")
     return payload
+
+
+def _require_lead_payload(payload):
+    if not is_lead(payload):
+        raise HTTPException(status_code=403, detail="Only Lead accounts can manage team members")
+    return payload
+
+
+def _require_writable_payload(payload):
+    if is_lead(payload):
+        raise HTTPException(status_code=403, detail="Lead accounts have read-only data access")
+    return payload
+
+
+def request_scope_cache_key(payload) -> str:
+    """Keep shared read caches isolated between admin, seller, and Lead scopes."""
+    if is_admin(payload):
+        return "admin"
+    if is_lead(payload):
+        return f"lead:{(payload or {}).get('user_id') or (payload or {}).get('sub') or 'unknown'}"
+    return f"seller:{require_seller_scope(payload)}"
 
 
 def _schema_cache_key(db: Session):
@@ -347,7 +418,7 @@ def _ensure_users_table_uncached(db: Session):
     db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS seller_name VARCHAR(100)"))
     db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS approval_status VARCHAR(20) NOT NULL DEFAULT 'approved'"))
     db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"))
-    db.execute(text("UPDATE users SET role = 'user' WHERE role IS NULL OR role NOT IN ('admin', 'user')"))
+    db.execute(text("UPDATE users SET role = 'user' WHERE role IS NULL OR role NOT IN ('admin', 'lead', 'user')"))
     db.execute(text("""
         UPDATE users
         SET approval_status = 'approved'
@@ -406,6 +477,7 @@ def verify_token(
 
     refreshed = dict(payload)
     refreshed.update({
+        "user_id": user.id,
         "sub": user.username,
         "full_name": user.full_name,
         "email": user.email,
@@ -416,12 +488,26 @@ def verify_token(
     seller_scope = ADMIN_SCOPE if refreshed["role"] == "admin" else (
         refreshed["seller_name"] or f"__unassigned__:{refreshed['sub']}"
     )
-    set_database_scope(db, seller_scope)
+    if refreshed["role"] == "lead":
+        seller_scope = DENY_SCOPE
+    set_database_scope(
+        db,
+        seller_scope,
+        lead_user_id=user.id if refreshed["role"] == "lead" else None,
+    )
     return refreshed
 
 
 def verify_admin(payload=Depends(verify_token)):
     return _require_admin_payload(payload)
+
+
+def verify_lead(payload=Depends(verify_token)):
+    return _require_lead_payload(payload)
+
+
+def verify_writable(payload=Depends(verify_token)):
+    return _require_writable_payload(payload)
 
 
 class RegisterRequest(BaseModel):
@@ -464,6 +550,7 @@ class UserAdminUpdateRequest(BaseModel):
     seller_name: Optional[str] = None
     approval_status: Optional[str] = None
     password: Optional[str] = None
+    member_user_ids: Optional[list[int]] = None
 
 
 class UserApprovalRequest(BaseModel):
@@ -657,15 +744,100 @@ def create_user(
         "approval_status": approval_status,
         "password_hash": hash_password(password),
     })
-    db.commit()
     created = _get_user_by_username(db, username)
-    record_audit(db, payload, "create", "user", str(created.id), {"username": username, "role": role})
+    if role == "lead" and req.member_user_ids is not None:
+        ensure_rbac_schema(db)
+        _replace_lead_members(db, created.id, req.member_user_ids)
+    db.commit()
+    record_audit(
+        db,
+        payload,
+        "create",
+        "user",
+        str(created.id),
+        {"username": username, "role": role, "team_member_count": len(req.member_user_ids or []) if role == "lead" else 0},
+    )
     return {"message": "User created successfully", "user": _serialize_user(created)}
 
 
 @router.get("/sellers")
 def get_sellers(_payload=Depends(verify_admin), db: Session = Depends(get_db)):
     return {"sellers": list_sellers(db)}
+
+
+def _lead_team_members(db: Session, lead_user_id: int):
+    return db.execute(text("""
+        SELECT u.id, u.full_name, u.username, u.email, u.role, u.seller_name,
+               u.approval_status, u.created_at, u.updated_at, membership.created_at AS added_at
+        FROM lead_members membership
+        JOIN users u ON u.id = membership.member_user_id
+        WHERE membership.lead_user_id = :lead_user_id
+          AND u.role = 'user'
+          AND u.approval_status = 'approved'
+          AND u.seller_name IS NOT NULL
+        ORDER BY u.full_name, u.username
+    """), {"lead_user_id": lead_user_id}).fetchall()
+
+
+def _validate_lead_member_ids(db: Session, lead_user_id: int, member_user_ids: list[int]) -> list[int]:
+    member_ids = list(dict.fromkeys(member_user_ids))
+    if lead_user_id in member_ids:
+        raise HTTPException(status_code=400, detail="A Lead cannot be added as their own member")
+    if not member_ids:
+        return []
+
+    members = db.execute(text("""
+        SELECT id, username, role, seller_name, approval_status
+        FROM users
+        WHERE id = ANY(CAST(:member_user_ids AS INTEGER[]))
+    """), {"member_user_ids": member_ids}).fetchall()
+    if len(members) != len(member_ids):
+        raise HTTPException(status_code=400, detail="One or more selected members do not exist")
+
+    invalid = [
+        member for member in members
+        if getattr(member, "role", None) != "user"
+        or getattr(member, "approval_status", None) != "approved"
+        or not getattr(member, "seller_name", None)
+    ]
+    if invalid:
+        raise HTTPException(
+            status_code=400,
+            detail="Members must be approved user accounts assigned to a seller",
+        )
+    return member_ids
+
+
+def _replace_lead_members(db: Session, lead_user_id: int, member_user_ids: list[int]):
+    member_ids = _validate_lead_member_ids(db, lead_user_id, member_user_ids)
+    db.execute(
+        text("DELETE FROM lead_members WHERE lead_user_id = :lead_user_id"),
+        {"lead_user_id": lead_user_id},
+    )
+    for member_user_id in member_ids:
+        db.execute(text("""
+            INSERT INTO lead_members (lead_user_id, member_user_id)
+            VALUES (:lead_user_id, :member_user_id)
+        """), {"lead_user_id": lead_user_id, "member_user_id": member_user_id})
+    return member_ids
+
+
+@router.get("/users/{lead_user_id}/team-members")
+def list_lead_team_members(
+    lead_user_id: int,
+    _payload=Depends(verify_admin),
+    db: Session = Depends(get_db),
+):
+    ensure_rbac_schema(db)
+    lead = _get_user_by_id(db, lead_user_id)
+    if not lead or getattr(lead, "role", None) != "lead":
+        raise HTTPException(status_code=404, detail="Lead account not found")
+    return {
+        "members": [
+            {**_serialize_user(row), "added_at": row.added_at}
+            for row in _lead_team_members(db, lead_user_id)
+        ]
+    }
 
 
 @router.patch("/users/{user_id}")
@@ -694,6 +866,9 @@ def update_user(
         requested_seller_name,
         approval_status,
     )
+    selected_member_ids = None
+    if role == "lead" and req.member_user_ids is not None:
+        selected_member_ids = _validate_lead_member_ids(db, user_id, req.member_user_ids)
 
     if current_user and current_user.id == user_id and role != "admin":
         raise HTTPException(status_code=400, detail="Không thể hạ quyền admin của tài khoản đang đăng nhập")
@@ -758,12 +933,31 @@ def update_user(
             """),
             params,
         )
+    if role == "lead" and selected_member_ids is not None:
+        _replace_lead_members(db, user_id, selected_member_ids)
+    if role != "lead":
+        db.execute(
+            text("DELETE FROM lead_members WHERE lead_user_id = :user_id OR member_user_id = :user_id"),
+            {"user_id": user_id},
+        )
+    elif getattr(target, "role", None) != "lead":
+        db.execute(
+            text("DELETE FROM lead_members WHERE member_user_id = :user_id"),
+            {"user_id": user_id},
+        )
     db.commit()
+    if selected_member_ids is not None or getattr(target, "role", None) != role:
+        clear_cache()
 
     updated = _get_user_by_id(db, user_id)
     record_audit(
         db, payload, "update", "user", str(user_id),
-        {"username": updated.username, "role": updated.role, "approval_status": updated.approval_status},
+        {
+            "username": updated.username,
+            "role": updated.role,
+            "approval_status": updated.approval_status,
+            "team_member_count": len(selected_member_ids) if selected_member_ids is not None else None,
+        },
     )
     result = {"message": "User updated successfully", "user": _serialize_user(updated, current_user.id if current_user else None)}
     if current_user and current_user.id == user_id:
@@ -809,6 +1003,15 @@ def update_user_approval(
         """),
         {"id": user_id, "approval_status": approval_status, "seller_name": seller_name},
     )
+    if (
+        (getattr(target, "role", None) or "user") != "user"
+        or approval_status != "approved"
+        or not seller_name
+    ):
+        db.execute(
+            text("DELETE FROM lead_members WHERE member_user_id = :user_id"),
+            {"user_id": user_id},
+        )
     db.commit()
 
     updated = _get_user_by_id(db, user_id)

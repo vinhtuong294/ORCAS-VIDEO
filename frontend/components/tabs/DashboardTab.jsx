@@ -112,7 +112,10 @@ export default function DashboardTab() {
 
   // Tóm tắt cảnh báo (thống kê thuần) để hiện trên dashboard; chi tiết xem ở tab Alerts.
   useEffect(() => {
-    if (!dbStatus) return;
+    if (!dbStatus || authUser?.role === "lead") {
+      setAlertSummary(null);
+      return;
+    }
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => {
       setDashboardErrors((current) => ({ ...current, alerts: "" }));
@@ -129,7 +132,7 @@ export default function DashboardTab() {
       window.clearTimeout(timeoutId);
       controller.abort();
     };
-  }, [dbStatus, reloadKey]);
+  }, [authUser?.role, dbStatus, reloadKey]);
 
   // Analyze 1 insight -> đẩy sang AI Partner popup (giữ chung lịch sử chat).
   const analyzeInsight = (insight) => aiAnalyze(insight);

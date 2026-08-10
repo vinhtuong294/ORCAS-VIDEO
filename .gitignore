@@ -30,3 +30,8 @@ database-backups/*.raw
 /test.py
 
 .vercel
+
+# Local frontend build and QA artifacts
+frontend/.codex-dist-*/
+frontend/test-results/
+*.orig

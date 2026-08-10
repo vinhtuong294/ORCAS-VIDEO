@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import bindparam, text
 from database import get_db
 from models.product import ProductDecision, PredictionResponse
-from routes.auth import scoped_user_filter, verify_admin, verify_token
+from routes.auth import request_scope_cache_key, scoped_user_filter, verify_admin, verify_token
 from services.cache import cached_json
 from services.prediction_store import (
     get_stored_predictions,
@@ -39,7 +39,7 @@ def predict_by_creator(
     if not _columns_ready:
         _ensure_video_columns(db)
         _columns_ready = True
-    scoped_user_name = scoped_user_filter(payload, user_name)
+    scoped_user_name = scoped_user_filter(payload, user_name, db)
     if not any((request_date, start_date, end_date)):
         return get_stored_predictions(
             db,
@@ -49,7 +49,7 @@ def predict_by_creator(
             include_dormant=include_dormant,
         )
     return cached_json(
-        ("predict_by_creator", creator_name, shop_name, scoped_user_name, request_date, start_date, end_date, include_dormant),
+        ("predict_by_creator", request_scope_cache_key(payload), creator_name, shop_name, scoped_user_name, request_date, start_date, end_date, include_dormant),
         PREDICT_CACHE_TTL_SECONDS,
         lambda: _predict_by_creator(
             creator_name,

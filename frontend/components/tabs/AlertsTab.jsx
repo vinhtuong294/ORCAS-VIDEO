@@ -193,6 +193,7 @@ function formatCountdown(deadlineAt, nowMs) {
 export default function AlertsTab() {
   const { sortedShops, authUser, alertView, setAlertView } = useAppContext();
   const isAdmin = authUser?.role === "admin";
+  const isLead = authUser?.role === "lead";
   const sellerOptions = [...new Set((sortedShops || []).map((shop) => shop.user_name).filter(Boolean))].sort();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -540,6 +541,7 @@ export default function AlertsTab() {
                         alert={alert}
                         nowMs={nowMs}
                         handledMode={handledMode}
+                        readOnly={isLead}
                         onResolve={() => openActionDialog(alert, "resolved")}
                         onDismiss={() => openActionDialog(alert, "dismissed")}
                         onRestore={() => updateAlertStatus(alert, "active")}
@@ -559,7 +561,7 @@ export default function AlertsTab() {
         </div>
       )}
 
-      {actionDialog && (
+      {actionDialog && !isLead && (
         <AlertActionModal
           key={`${alertSignature(actionDialog.alert)}-${actionDialog.status}`}
           action={actionDialog}
@@ -573,7 +575,7 @@ export default function AlertsTab() {
   );
 }
 
-function AlertCell({ alert, onResolve, onDismiss, onRestore, handledMode, nowMs }) {
+function AlertCell({ alert, onResolve, onDismiss, onRestore, handledMode, nowMs, readOnly }) {
   const [open, setOpen] = useState(false);
   const typeMeta = TYPE_META[alert.type] || { label: alert.type, color: "#94a3b8", bg: "rgba(148,163,184,0.1)", border: "rgba(148,163,184,0.2)" };
   const scopeMeta = SCOPE_META[alert.scope] || { label: alert.scope || "Alert", color: "#94a3b8" };
@@ -680,7 +682,11 @@ function AlertCell({ alert, onResolve, onDismiss, onRestore, handledMode, nowMs 
       )}
 
       <div className="alert-actions">
-        {handledMode ? (
+        {readOnly ? (
+          metrics.length > 0 && (
+            <ActionBtn onClick={() => setOpen((value) => !value)} primary>{open ? "Hide" : "Details"}</ActionBtn>
+          )
+        ) : handledMode ? (
           <ActionBtn onClick={onRestore}>Restore</ActionBtn>
         ) : (
           <>

@@ -305,6 +305,136 @@ def test_local_crawler_fetches_use_timeout_and_normalize_payload(monkeypatch):
     }
 
 
+def test_video_details_include_product_reference_without_changing_media_result(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        media_service,
+        "_fetch_crawler_json",
+        lambda *_args, **_kwargs: {
+            "status": "success",
+            "coverUrl": "https://cdn.example.com/cover.jpg",
+            "videoUrl": "https://cdn.example.com/video.mp4",
+            "title": "A selling video",
+            "productId": PRODUCT_ID,
+            "productName": f"Comfort Colors Tee ({PRODUCT_ID})",
+            "productUrl": "https://untrusted.example.com/not-used",
+        },
+    )
+
+    details = media_service.fetch_video_details("@creator", "123")
+    media = media_service.fetch_video_media("@creator", "123")
+
+    assert details == {
+        "cover_url": "https://cdn.example.com/cover.jpg",
+        "video_url": "https://cdn.example.com/video.mp4",
+        "title": "A selling video",
+        "product_id": PRODUCT_ID,
+        "product_url": f"https://shop.tiktok.com/us/pdp/{PRODUCT_ID}",
+        "product_name": f"Comfort Colors Tee ({PRODUCT_ID})",
+    }
+    assert media == {
+        "cover_url": "https://cdn.example.com/cover.jpg",
+        "video_url": "https://cdn.example.com/video.mp4",
+    }
+
+
+def test_channel_videos_map_product_name_and_canonical_shop_link(monkeypatch):
+    monkeypatch.setattr(
+        media_service,
+        "_fetch_crawler_json",
+        lambda *_args, **_kwargs: {
+            "status": "success",
+            "username": "creator",
+            "videos": [{
+                "videoId": "7659674886201281805",
+                "title": "Selling video",
+                "productId": PRODUCT_ID,
+                "productName": "Comfort Colors Tee",
+                "productUrl": "https://untrusted.example.com/not-used",
+                "sellSignal": True,
+            }],
+        },
+    )
+
+    result = media_service.fetch_channel_videos("creator")
+    video = result["videos"][0]
+
+    assert video["product_id"] == PRODUCT_ID
+    assert video["product_name"] == "Comfort Colors Tee"
+    assert video["product_url"] == f"https://shop.tiktok.com/us/pdp/{PRODUCT_ID}"
+    assert video["sell_signal"] is True
+
+
+    assert video['view_count'] is None
+    assert video['like_count'] is None
+    assert video['comment_count'] is None
+    assert video['share_count'] is None
+
+
+def test_channel_videos_prefer_exact_product_id_from_tiktok_url(monkeypatch):
+    exact_product_id = "1732525234758848871"
+    monkeypatch.setattr(
+        media_service,
+        "_fetch_crawler_json",
+        lambda *_args, **_kwargs: {
+            "status": "success",
+            "username": "creator",
+            "videos": [{
+                "videoId": "7670009078688615693",
+                "productId": "1732525234758848800",
+                "productUrl": (
+                    f"https://www.tiktok.com/shop/pdp/{exact_product_id}?source=anchor"
+                ),
+            }],
+        },
+    )
+
+    video = media_service.fetch_channel_videos("creator")["videos"][0]
+
+    assert video["product_id"] == exact_product_id
+    assert video["product_url"] == (
+        f"https://shop.tiktok.com/us/pdp/{exact_product_id}"
+    )
+
+
+def test_channel_backfill_keeps_more_than_24_videos_and_forwards_mode(monkeypatch):
+    captured = {}
+    rows = [{
+        "videoId": str(7659674886201281000 + index),
+        "title": f"Video {index}",
+    } for index in range(80)]
+
+    def fake_fetch(endpoint, params, **kwargs):
+        captured.update({"endpoint": endpoint, "params": params, **kwargs})
+        return {
+            "status": "success",
+            "crawlMode": "backfill",
+            "complete": True,
+            "stopReason": "end_of_profile",
+            "videos": rows,
+        }
+
+    monkeypatch.setattr(media_service, "_fetch_crawler_json", fake_fetch)
+
+    result = media_service.fetch_channel_videos(
+        "creator",
+        limit=80,
+        backfill=True,
+        timeout=240,
+    )
+
+    assert captured["endpoint"] == "/api/channel"
+    assert captured["params"] == {
+        "username": "creator",
+        "limit": 80,
+        "mode": "backfill",
+    }
+    assert len(result["videos"]) == 80
+    assert result["backfill_complete"] is True
+    assert result["backfill_stop_reason"] == "end_of_profile"
+
+
 def test_product_crawler_preserves_verified_image_dimensions(monkeypatch):
     monkeypatch.setattr(
         media_service,
@@ -655,6 +785,80 @@ def test_cache_first_returns_old_ready_asset_without_crawler(monkeypatch):
     assert result["status"] == "ready"
     assert result["image_url"] == cached["image_url"]
     assert db.persisted == []
+
+
+def test_unscoped_product_cache_hit_avoids_repeated_crawler_request(monkeypatch):
+    key = ("", "", "product", PRODUCT_ID)
+    cached = _asset(
+        user_name="",
+        shop_name="",
+        entity_type="product",
+        entity_id=PRODUCT_ID,
+        updated_at=NOW - timedelta(days=30),
+    )
+    db = FakeDb(cached={key: cached})
+    monkeypatch.setenv("MEDIA_CACHE_FIRST_READY", "1")
+
+    result = media_service.resolve_media_assets(
+        db,
+        [{
+            "user_name": "",
+            "shop_name": "",
+            "entity_type": "product",
+            "entity_id": PRODUCT_ID,
+        }],
+        now=NOW,
+        fetcher=lambda *_args: (_ for _ in ()).throw(
+            AssertionError("unscoped ready cache must avoid crawler calls")
+        ),
+    )[0]
+
+    assert result["status"] == "ready"
+    assert result["image_url"] == cached["image_url"]
+    assert db.persisted == []
+
+
+def test_cache_first_still_refreshes_expired_video_signed_urls(monkeypatch):
+    video_id = "7653004314914475295"
+    key = ("Seller A", "Shop A", "video", video_id)
+    cached = _asset(
+        entity_id=video_id,
+        image_url="https://cdn.example.com/expired-cover.jpg",
+        thumbnail_url="https://cdn.example.com/expired-cover.jpg",
+        video_url="https://cdn.example.com/expired-video.mp4",
+        last_refresh_attempt_at=NOW - timedelta(days=30),
+        updated_at=NOW - timedelta(days=30),
+    )
+    db = FakeDb(
+        cached={key: cached},
+        representatives={video_id: _representative(video_id)},
+    )
+    crawler_calls = []
+    monkeypatch.setenv("MEDIA_CACHE_FIRST_READY", "1")
+
+    def fetcher(entity_type, entity_id, username):
+        crawler_calls.append((entity_type, entity_id, username))
+        return {
+            "cover_url": "https://cdn.example.com/fresh-cover.jpg",
+            "video_url": "https://cdn.example.com/fresh-video.mp4",
+        }
+
+    result = media_service.resolve_media_assets(
+        db,
+        [{
+            "user_name": key[0],
+            "shop_name": key[1],
+            "entity_type": key[2],
+            "entity_id": key[3],
+        }],
+        now=NOW,
+        fetcher=fetcher,
+    )[0]
+
+    assert crawler_calls == [("video", video_id, "hypewave.clothing")]
+    assert result["status"] == "ready"
+    assert result["thumbnail_url"] == "https://cdn.example.com/fresh-cover.jpg"
+    assert result["video_url"] == "https://cdn.example.com/fresh-video.mp4"
 
 
 def test_legacy_unverified_origin_jpeg_is_not_a_compatible_product_cache():

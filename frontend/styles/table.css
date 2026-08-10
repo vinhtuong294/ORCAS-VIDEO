@@ -59,9 +59,9 @@ body.light-mode .grid-title {
 }
 .daily-grid {
   --daily-day-width: 49px;
-  width: var(--daily-grid-width);
+  width: 100%;
   min-width: var(--daily-grid-width);
-  max-width: var(--daily-grid-width);
+  max-width: none;
   table-layout: fixed;
 }
 .daily-grid .daily-col-seller {
@@ -74,7 +74,7 @@ body.light-mode .grid-title {
   width: var(--daily-sticky-account-width);
 }
 .daily-grid .daily-col-day {
-  width: var(--daily-day-width);
+  width: auto;
   min-width: var(--daily-day-width);
 }
 
@@ -277,9 +277,9 @@ body.light-mode .range-empty { color: #94a3b8; }
 
   .data-grid.daily-grid {
     --daily-day-width: 40px;
-    width: var(--daily-grid-mobile-width);
+    width: 100%;
     min-width: var(--daily-grid-mobile-width);
-    max-width: var(--daily-grid-mobile-width);
+    max-width: none;
   }
 
   .month-header {

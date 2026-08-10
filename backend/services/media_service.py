@@ -66,7 +66,7 @@ LEGACY_CAPTCHA_ORIGIN_JPEG_PATTERN = "%-origin-jpeg.jpeg%"
 LEGACY_TIKTOK_SHOP_LOGO_PATTERN = "%/tiktok_shop_web_mono/%tts_logo%"
 VALID_ENTITY_TYPES = {"product", "video"}
 VALID_ASSET_STATUSES = {"ready", "failed"}
-MAX_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_HTTP_RESPONSE_BYTES = 8 * 1024 * 1024
 
 _media_schema_ready: set[Any] = set()
 _media_schema_lock = threading.Lock()
@@ -256,16 +256,36 @@ def build_tiktok_product_url(product_id: Any) -> str:
     return f"https://shop.tiktok.com/us/pdp/{normalized_product_id}"
 
 
+def extract_tiktok_product_id_from_url(value: Any) -> Optional[str]:
+    """Recover an exact product ID from a canonical TikTok shop URL."""
+
+    normalized_url = normalize_http_url(value, field="productUrl")
+    if not normalized_url:
+        return None
+    parsed = urlsplit(normalized_url)
+    hostname = str(parsed.hostname or "").lower()
+    if hostname != "tiktok.com" and not hostname.endswith(".tiktok.com"):
+        return None
+    segments = [segment for segment in parsed.path.split("/") if segment]
+    for index, segment in enumerate(segments[:-1]):
+        if segment.lower() != "pdp":
+            continue
+        candidate = segments[index + 1]
+        if candidate.isascii() and candidate.isdigit():
+            return candidate
+    return None
+
+
 def _crawler_timeout(timeout: Optional[float] = None) -> float:
     if timeout is None:
         timeout = float(os.getenv("MEDIA_CRAWLER_TIMEOUT_SECONDS", "20"))
-    return max(1.0, min(float(timeout), 60.0))
+    return max(1.0, min(float(timeout), 300.0))
 
 
 def build_media_crawler_url(endpoint: str, params: Mapping[str, Any]) -> str:
     """Build one of the fixed TikTok Scraper API URLs without accepting a target URL."""
 
-    if endpoint not in {"/api/shop", "/api/video"}:
+    if endpoint not in {"/api/shop", "/api/video", "/api/channel"}:
         raise ValueError("Unsupported media crawler endpoint")
     # TIKTOK_SCRAPER_* is canonical. Keep the old variable as a fallback so
     # existing local crawler deployments continue to work.
@@ -395,13 +415,13 @@ def fetch_product_media(product_id: Any, *, timeout: Optional[float] = None) -> 
     return result
 
 
-def fetch_video_media(
+def fetch_video_details(
     username: Any,
     video_id: Any,
     *,
     timeout: Optional[float] = None,
 ) -> dict[str, Any]:
-    """Fetch a video cover and direct MP4 URL from the TikTok Scraper API."""
+    """Fetch media and an optional Shop product from one TikTok video page."""
 
     normalized_username = _normalize_tiktok_username(username)
     normalized_video_id = _clean_text(
@@ -415,18 +435,230 @@ def fetch_video_media(
         {"username": normalized_username, "videoId": normalized_video_id},
         timeout=timeout,
     )
+    result: dict[str, Any] = {}
+    for source_field, target_field in (
+        ("coverUrl", "cover_url"),
+        ("videoUrl", "video_url"),
+    ):
+        normalized_url = normalize_http_url(
+            payload.get(source_field),
+            field=source_field,
+        )
+        if normalized_url:
+            result[target_field] = normalized_url
+
+    title = _clean_text(payload.get("title"), field="title", max_length=2000)
+    if title:
+        result["title"] = title
+
+    product_id = _clean_text(
+        payload.get("productId"),
+        field="productId",
+        max_length=80,
+    ) or None
+    if product_id and (not product_id.isascii() or not product_id.isdigit()):
+        product_id = None
+    product_name = _clean_text(
+        payload.get("productName"),
+        field="productName",
+        max_length=2000,
+    ) or None
+    if product_id:
+        result["product_id"] = product_id
+        result["product_url"] = build_tiktok_product_url(product_id)
+    if product_name:
+        result["product_name"] = product_name
+    return result
+
+
+def fetch_video_media(
+    username: Any,
+    video_id: Any,
+    *,
+    timeout: Optional[float] = None,
+) -> dict[str, Any]:
+    """Fetch a video cover and direct MP4 URL from the TikTok Scraper API."""
+
+    details = fetch_video_details(username, video_id, timeout=timeout)
     return {
         "cover_url": normalize_http_url(
-            payload.get("coverUrl"),
+            details.get("cover_url"),
             field="coverUrl",
             required=True,
         ),
         "video_url": normalize_http_url(
-            payload.get("videoUrl"),
+            details.get("video_url"),
             field="videoUrl",
             required=True,
         ),
     }
+
+
+def fetch_channel_videos(
+    username: Any,
+    *,
+    limit: int = 12,
+    backfill: bool = False,
+    timeout: Optional[float] = None,
+) -> dict[str, Any]:
+    """Fetch a latest snapshot or a bounded full-profile backfill."""
+
+    normalized_username = _normalize_tiktok_username(username)
+    bounded_limit = max(1, min(int(limit or 12), 5000 if backfill else 24))
+    request_params = {"username": normalized_username, "limit": bounded_limit}
+    if backfill:
+        request_params["mode"] = "backfill"
+    payload = _fetch_crawler_json(
+        "/api/channel",
+        request_params,
+        timeout=timeout,
+    )
+    raw_videos = payload.get("videos")
+    if not isinstance(raw_videos, list):
+        raise ValueError("TikTok Scraper API returned an invalid channel payload")
+
+    videos: list[dict[str, Any]] = []
+    for raw in raw_videos[:bounded_limit]:
+        if not isinstance(raw, Mapping):
+            continue
+        video_id = _clean_text(
+            raw.get("videoId"),
+            field="videoId",
+            required=True,
+            max_length=40,
+        )
+        if not video_id.isascii() or not video_id.isdigit():
+            raise ValueError("TikTok Scraper API returned an invalid videoId")
+        canonical_url = normalize_http_url(
+            raw.get("canonicalUrl"),
+            field="canonicalUrl",
+        )
+        thumbnail_url = normalize_http_url(
+            raw.get("thumbnailUrl"),
+            field="thumbnailUrl",
+        )
+        raw_product_id = _clean_text(
+            raw.get("productId"),
+            field="productId",
+            max_length=80,
+        ) or None
+        if raw_product_id and (
+            not raw_product_id.isascii() or not raw_product_id.isdigit()
+        ):
+            raw_product_id = None
+
+        product_name = _clean_text(
+            raw.get("productName"),
+            field="productName",
+            max_length=2000,
+        ) or None
+        product_url = normalize_http_url(
+            raw.get("productUrl"),
+            field="productUrl",
+        )
+        # The crawler can receive TikTok's 19-digit productId as a JSON number,
+        # which JavaScript rounds. The URL remains a string and is authoritative.
+        product_id = extract_tiktok_product_id_from_url(product_url) or raw_product_id
+        if product_id:
+            product_url = build_tiktok_product_url(product_id)
+
+        counters = {}
+        for source_field, target_field in (
+            ("viewCount", "view_count"),
+            ("likeCount", "like_count"),
+            ("commentCount", "comment_count"),
+            ("shareCount", "share_count"),
+        ):
+            raw_count = raw.get(source_field)
+            if raw_count is None or raw_count == '':
+                counters[target_field] = None
+                continue
+            try:
+                parsed_count = int(raw_count)
+                counters[target_field] = (
+                    parsed_count if parsed_count >= 0 else None
+                )
+            except (TypeError, ValueError):
+                counters[target_field] = None
+
+        videos.append({
+            "video_id": video_id,
+            "title": _clean_text(raw.get("title"), field="title", max_length=2000) or None,
+            "thumbnail_url": thumbnail_url,
+            "canonical_url": canonical_url,
+            "posted_at": _clean_text(raw.get("postedAt"), field="postedAt", max_length=80) or None,
+            "product_id": product_id,
+            "product_name": product_name,
+            "product_url": product_url,
+            "sell_signal": bool(raw.get("sellSignal") or product_id),
+            **counters,
+        })
+
+    return {
+        "username": normalized_username,
+        "profile_url": normalize_http_url(payload.get("profileUrl"), field="profileUrl"),
+        "scanned_at": _clean_text(payload.get("scannedAt"), field="scannedAt", max_length=80) or None,
+        "crawl_mode": _clean_text(
+            payload.get("crawlMode"),
+            field="crawlMode",
+            max_length=20,
+        ) or ("backfill" if backfill else "latest"),
+        "backfill_complete": bool(backfill and payload.get("complete")),
+        "backfill_stop_reason": _clean_text(
+            payload.get("stopReason"),
+            field="stopReason",
+            max_length=80,
+        ) or None,
+        "videos": videos,
+    }
+
+
+def fetch_local_crawler_channel(
+    username: Any,
+    *,
+    limit: int = 12,
+    backfill: bool = False,
+    timeout: Optional[float] = None,
+) -> dict[str, Any]:
+    """Run a profile request through the shared 2-3 item crawler batch gate."""
+
+    _crawler_batch_gate.acquire()
+    try:
+        return fetch_channel_videos(
+            username,
+            limit=limit,
+            backfill=backfill,
+            timeout=timeout,
+        )
+    except CaptchaDetectedError:
+        _crawler_batch_gate.trip_captcha()
+        logging.error(
+            "CAPTCHA_DETECTED: crawler circuit breaker opened by trending channel scan"
+        )
+        raise
+    finally:
+        _crawler_batch_gate.release()
+
+
+def fetch_local_crawler_video_details(
+    username: Any,
+    video_id: Any,
+    *,
+    timeout: Optional[float] = None,
+) -> dict[str, Any]:
+    """Fetch one video/product detail through the shared safe crawler gate."""
+
+    _crawler_batch_gate.acquire()
+    try:
+        return fetch_video_details(username, video_id, timeout=timeout)
+    except CaptchaDetectedError:
+        _crawler_batch_gate.trip_captcha()
+        logging.error(
+            "CAPTCHA_DETECTED: crawler circuit breaker opened by trending product enrichment"
+        )
+        raise
+    finally:
+        _crawler_batch_gate.release()
 
 
 def fetch_local_crawler_media(
@@ -1251,29 +1483,32 @@ def _plan_resolve_one(
     stale_asset: Optional[dict[str, Any]] = None
     hard_expired_asset: Optional[dict[str, Any]] = None
     cache_scope: Optional[tuple[str, str, str, str]] = None
-    if normalized["user_name"] and normalized["shop_name"]:
-        cache_scope = (
-            normalized["user_name"],
-            normalized["shop_name"],
-            normalized["entity_type"],
-            normalized["entity_id"],
-        )
-        cached = _load_cached_asset(db, **normalized)
-        if cached and _is_cache_compatible(normalized["entity_type"], cached):
-            if cache_first_ready_enabled() and str(cached.get("status") or "").lower() == "ready":
+    cache_scope = (
+        normalized["user_name"],
+        normalized["shop_name"],
+        normalized["entity_type"],
+        normalized["entity_id"],
+    )
+    cached = _load_cached_asset(db, **normalized)
+    if cached and _is_cache_compatible(normalized["entity_type"], cached):
+        if (
+            normalized["entity_type"] != "video"
+            and cache_first_ready_enabled()
+            and str(cached.get("status") or "").lower() == "ready"
+        ):
+            return {"result": serialize_media_asset(cached)}
+        if is_cached_asset_fresh(cached, now=now):
+            return {"result": serialize_media_asset(cached)}
+        if is_stale_asset_usable(cached, now=now):
+            if is_refresh_attempt_in_cooldown(cached, now=now):
                 return {"result": serialize_media_asset(cached)}
-            if is_cached_asset_fresh(cached, now=now):
-                return {"result": serialize_media_asset(cached)}
-            if is_stale_asset_usable(cached, now=now):
-                if is_refresh_attempt_in_cooldown(cached, now=now):
-                    return {"result": serialize_media_asset(cached)}
-                stale_asset = cached
-            elif is_hard_expired_asset(cached, now=now):
-                if is_refresh_attempt_in_cooldown(cached, now=now):
-                    return {
-                        "result": serialize_media_asset(_hard_expired_placeholder(cached))
-                    }
-                hard_expired_asset = cached
+            stale_asset = cached
+        elif is_hard_expired_asset(cached, now=now):
+            if is_refresh_attempt_in_cooldown(cached, now=now):
+                return {
+                    "result": serialize_media_asset(_hard_expired_placeholder(cached))
+                }
+            hard_expired_asset = cached
 
     # Product artwork comes directly from /api/shop and never from a
     # representative video. The canonical TikTok URL below is returned to the
@@ -1310,7 +1545,11 @@ def _plan_resolve_one(
         hard_expired_asset = None
         cached = _load_cached_asset(db, **normalized)
         if cached and _is_cache_compatible(normalized["entity_type"], cached):
-            if cache_first_ready_enabled() and str(cached.get("status") or "").lower() == "ready":
+            if (
+                normalized["entity_type"] != "video"
+                and cache_first_ready_enabled()
+                and str(cached.get("status") or "").lower() == "ready"
+            ):
                 return {"result": serialize_media_asset(cached)}
             if is_cached_asset_fresh(cached, now=now):
                 return {"result": serialize_media_asset(cached)}

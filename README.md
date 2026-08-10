@@ -1,5 +1,9 @@
 # ORCAS VIDEO
 
+For production ownership transfer and self-host installation, read
+[SELF_HOST_HANDOVER.md](SELF_HOST_HANDOVER.md) and use
+[scripts/setup-selfhost-handover.ps1](scripts/setup-selfhost-handover.ps1).
+
 ORCAS VIDEO is an internal analytics application with three local services:
 
 - React and Vite frontend

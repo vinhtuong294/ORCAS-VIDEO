@@ -13,6 +13,7 @@ from sqlalchemy import text
 from database import get_db
 from routes.auth import (
     require_shop_access,
+    is_lead,
     scoped_user_filter,
     verify_admin,
     verify_token,
@@ -189,8 +190,8 @@ def _require_media_shop_access(
         if owner is None:
             raise HTTPException(status_code=404, detail="Shop not found") from exc
 
-        if (payload or {}).get("role") != "admin":
-            seller_name = scoped_user_filter(payload)
+        if (payload or {}).get("role") != "admin" and not is_lead(payload):
+            seller_name = scoped_user_filter(payload, db=db)
             if not seller_name or owner.casefold() != seller_name.casefold():
                 raise HTTPException(status_code=403, detail="You can only access your own shops")
 
@@ -236,7 +237,7 @@ def _scope_resolver_item(db: Any, payload: dict[str, Any], item: MediaResolveIte
     normalized = _model_dict(item)
     requested_user = (normalized.get("user_name") or "").strip() or None
     shop_name = (normalized.get("shop_name") or "").strip() or None
-    scoped_user = scoped_user_filter(payload, requested_user)
+    scoped_user = scoped_user_filter(payload, requested_user, db)
 
     if shop_name:
         owner = _require_media_shop_access(db, payload, shop_name, scoped_user)
@@ -357,6 +358,15 @@ def captcha_resume(
         from services.media_warmup import initialize_media_warmup
 
         recovery_scheduled = initialize_media_warmup(reason="captcha_resolved")
+        trending_recovery_scheduled = False
+        try:
+            from services.trending_service import initialize_trending_scan, trending_bot_status
+            if trending_bot_status().get("status") == "captcha_detected":
+                trending_recovery_scheduled = initialize_trending_scan(
+                    reason="captcha_resolved"
+                )
+        except Exception:
+            logging.exception("Unable to schedule trending recovery after CAPTCHA")
         record_audit(
             db,
             payload,
@@ -366,6 +376,7 @@ def captcha_resume(
             {
                 "entity_type": (completed.get("captcha") or {}).get("entityType"),
                 "recovery_scheduled": recovery_scheduled,
+                "trending_recovery_scheduled": trending_recovery_scheduled,
             },
         )
         return {
