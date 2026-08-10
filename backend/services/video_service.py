@@ -1,5 +1,6 @@
 import io
 import logging
+import os
 import re
 import pandas as pd
 
@@ -17,6 +18,14 @@ def _bust_cache():
         invalidate_prediction_data(reason="video_data_changed")
     except Exception:
         logging.exception("Failed to invalidate prediction data")
+    if os.getenv("MEDIA_WARM_AFTER_IMPORT", "0").strip().lower() in {
+        "1", "true", "yes", "on",
+    }:
+        try:
+            from services.media_warmup import initialize_media_warmup
+            initialize_media_warmup(reason="video_data_changed")
+        except Exception:
+            logging.exception("Failed to schedule incremental media warm-up")
 
 
 COLUMN_RENAMES = {
@@ -38,7 +47,12 @@ COLUMN_RENAMES = {
     "Product clicks": "product_clicks",
     "Unique customers": "unique_customers",
     "Orders": "orders",
-    "Video items sold": "video_items_sold",
+    # Keep direct-video sold separate until aliases are coalesced below. This
+    # lets the attributed column win when both metrics are present in export.
+    "Video items sold": "video_direct_items_sold",
+    # Keep the attributed metric separate from the direct-video metric so
+    # reports compare like-for-like with ``Attributed SKU orders``.
+    "Video-attributed items sold": "video_attributed_items_sold",
     "Video SKU orders": "video_sku_orders",
     "Video-attributed GMV ($)": "shoppable_video_attributed_gmv",
     "Video-attributed/indirect GMV ($)": "shoppable_video_attributed_gmv",
@@ -56,6 +70,11 @@ COLUMN_RENAMES = {
 # Sau khi rename: nếu cột "orders" không có, lấy tạm từ các cột SKU orders.
 IMPORT_ALIASES = {
     "orders": ["Attributed SKU orders", "video_sku_orders"],
+    "video_items_sold": [
+        "video_attributed_items_sold",
+        "video_direct_items_sold",
+        "video_items_sold",
+    ],
 }
 
 REQUIRED_IMPORT_COLUMNS = ["creator_name", "creator_id", "video_id", "time", "product"]

@@ -59,9 +59,9 @@ body.light-mode .grid-title {
 }
 .daily-grid {
   --daily-day-width: 49px;
-  width: var(--daily-grid-width);
+  width: 100%;
   min-width: var(--daily-grid-width);
-  max-width: var(--daily-grid-width);
+  max-width: none;
   table-layout: fixed;
 }
 .daily-grid .daily-col-seller {
@@ -74,7 +74,7 @@ body.light-mode .grid-title {
   width: var(--daily-sticky-account-width);
 }
 .daily-grid .daily-col-day {
-  width: var(--daily-day-width);
+  width: auto;
   min-width: var(--daily-day-width);
 }
 
@@ -103,7 +103,7 @@ body.light-mode .month-header {
 .day-header {
   background: rgba(255, 255, 255, 0.02);
   color: var(--text-secondary);
-  padding: 9px;
+  padding: 9px 2px;
   font-size: 12px;
   font-weight: 700;
   border-left: 1px solid var(--daily-grid-line);
@@ -119,8 +119,9 @@ body.light-mode .month-header {
 }
 .day-header .sort-header-button .sort-indicator {
   position: absolute;
-  right: 2px;
+  right: 0;
   top: 50%;
+  width: 8px;
   transform: translateY(-50%);
 }
 body.light-mode .day-header {
@@ -276,9 +277,9 @@ body.light-mode .range-empty { color: #94a3b8; }
 
   .data-grid.daily-grid {
     --daily-day-width: 40px;
-    width: var(--daily-grid-mobile-width);
+    width: 100%;
     min-width: var(--daily-grid-mobile-width);
-    max-width: var(--daily-grid-mobile-width);
+    max-width: none;
   }
 
   .month-header {
@@ -289,7 +290,7 @@ body.light-mode .range-empty { color: #94a3b8; }
 
   .day-header {
     min-width: 28px;
-    padding: 8px 4px;
+    padding: 8px 1px;
     font-size: 10px;
   }
 

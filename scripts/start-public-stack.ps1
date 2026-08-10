@@ -33,6 +33,73 @@ function Test-DockerReady {
     }
 }
 
+function Start-PreservedContainer {
+    param(
+        [string]$Name,
+        [string]$Label
+    )
+
+    $exists = docker ps -a --filter "name=^/$Name$" --format "{{.Names}}"
+    if (-not $exists) {
+        Write-AutoLog "$Label container is missing; skipping it."
+        return $false
+    }
+
+    $running = docker inspect --format "{{.State.Running}}" $Name
+    if ($running -ne "true") {
+        Write-AutoLog "Starting preserved $Label container."
+        docker start $Name | Out-Host
+    } else {
+        Write-AutoLog "$Label container is already running."
+    }
+
+    return $true
+}
+
+function Wait-ContainerHealthy {
+    param(
+        [string]$Name,
+        [string]$Label,
+        [int]$TimeoutSeconds = 180
+    )
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $status = docker inspect --format "{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}" $Name
+        if ($status -in @("healthy", "running")) {
+            Write-AutoLog "$Label container is ready."
+            return
+        }
+        Start-Sleep -Seconds 3
+    }
+
+    throw "$Label container was not ready after $TimeoutSeconds seconds."
+}
+
+function Wait-HttpReady {
+    param(
+        [string]$Url,
+        [string]$Label,
+        [int]$TimeoutSeconds = 180
+    )
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 5
+            if ($response.StatusCode -eq 200) {
+                Write-AutoLog "$Label is ready at $Url."
+                return
+            }
+        } catch {
+            # The service may still be booting or installing local dependencies.
+        }
+        Start-Sleep -Seconds 3
+    }
+
+    throw "$Label was not ready after $TimeoutSeconds seconds."
+}
+
 function Get-NgrokPublicUrl {
     try {
         $api = Invoke-RestMethod -Uri "http://127.0.0.1:4040/api/tunnels" -TimeoutSec 2
@@ -223,4 +290,28 @@ if ($publicHealth.status -ne "ok") {
 }
 
 Write-AutoLog "Public backend health is ok."
+
+try {
+    $devDatabaseStarted = Start-PreservedContainer "orcas-postgres-dev" "development PostgreSQL"
+    if ($devDatabaseStarted) {
+        Wait-ContainerHealthy "orcas-postgres-dev" "Development PostgreSQL"
+    }
+
+    $devBackendStarted = Start-PreservedContainer "orcas-backend-dev" "development backend"
+    $devFrontendStarted = Start-PreservedContainer "orcas-frontend-dev" "development frontend"
+    $tempBackendStarted = Start-PreservedContainer "orcas-backend-temp" "temporary backend"
+
+    if ($devBackendStarted) {
+        Wait-HttpReady "http://127.0.0.1:18000/healthz" "Development backend"
+    }
+    if ($devFrontendStarted) {
+        Wait-HttpReady "http://127.0.0.1:5173" "Development frontend"
+    }
+    if ($tempBackendStarted) {
+        Wait-HttpReady "http://127.0.0.1:8001/healthz" "Temporary backend"
+    }
+} catch {
+    Write-AutoLog "Local development/temp startup warning: $($_.Exception.Message)"
+}
+
 Write-AutoLog "ORCAS stack is ready."

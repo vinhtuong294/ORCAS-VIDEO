@@ -16,20 +16,26 @@ from routes.auth import (
     LoginRequest,
     RegisterRequest,
     ResetPasswordRequest,
+    UserApprovalRequest,
     _hash_reset_token,
     _validate_account_seller_assignment,
+    _validate_role,
     forgot_password,
     hash_password,
     login,
+    request_scope_cache_key,
     register,
     require_shop_access,
     reset_password,
     scoped_user_filter,
+    update_user_approval,
+    verify_writable,
     verify_password,
     verify_token,
 )
 import routes.shops as shops_routes
 import routes.ai as ai_routes
+import routes.reports as reports_routes
 
 
 def utc_now_naive():
@@ -60,6 +66,19 @@ class FakeAuthDb:
             return FakeResult(self.existing_user)
         if "SELECT id, full_name, username, email" in sql and "password_hash" in sql:
             return FakeResult(self.existing_user)
+        return FakeResult()
+
+    def commit(self):
+        self.commits += 1
+
+
+class FakeApprovalDb:
+    def __init__(self):
+        self.executed = []
+        self.commits = 0
+
+    def execute(self, statement, params=None):
+        self.executed.append((str(statement), params or {}))
         return FakeResult()
 
     def commit(self):
@@ -133,7 +152,11 @@ PROTECTED_REQUESTS = [
     ("GET", "/videos/original-summary", {}),
     ("GET", "/videos/original-detail", {}),
     ("GET", "/reports/summary", {}),
+    ("GET", "/reports/entity-analytics?entity_type=product&entity_id=product-1", {}),
+    ("GET", "/trending/videos/7659674886201281805/history?hours=24", {}),
     ("GET", "/reports/export", {}),
+    ("GET", "/auth/users/1/team-members", {}),
+    ("POST", "/media/video/prefetch", {"json": {"tokens": ["signed-token"]}}),
     ("POST", "/ai/chat", {"json": {"message": "hello"}}),
     ("GET", "/predict/by-creator", {}),
 ]
@@ -168,6 +191,153 @@ def test_authorized_request_reaches_protected_handler(monkeypatch):
     assert response.json() == {"shops": [{"shop_name": "Shop A"}]}
 
 
+def test_member_report_is_forced_to_assigned_seller(monkeypatch):
+    captured = {}
+    app.dependency_overrides[verify_token] = lambda: {
+        "sub": "member-a",
+        "role": "user",
+        "seller_name": "SellerA",
+    }
+    app.dependency_overrides[get_db] = lambda: object()
+    monkeypatch.setattr(reports_routes, "cached_json", lambda _key, _ttl, loader: loader())
+
+    def fake_report(_db, **kwargs):
+        captured.update(kwargs)
+        return {"daily": [], "top_products": [], "top_videos": []}
+
+    monkeypatch.setattr(reports_routes, "get_report_summary", fake_report)
+    client = TestClient(app)
+
+    response = client.get(
+        "/reports/summary?start_date=2026-07-08&end_date=2026-07-14",
+        headers={"Authorization": "Bearer test-token"},
+    )
+
+    assert response.status_code == 200
+    assert captured["user_name"] == "SellerA"
+
+
+def test_member_entity_analytics_is_forced_to_assigned_seller(monkeypatch):
+    captured = {}
+    app.dependency_overrides[verify_token] = lambda: {
+        "sub": "member-a",
+        "role": "user",
+        "seller_name": "SellerA",
+    }
+    app.dependency_overrides[get_db] = lambda: object()
+    def fake_cached_json(key, _ttl, loader):
+        captured["cache_key"] = key
+        return loader()
+
+    monkeypatch.setattr(reports_routes, "cached_json", fake_cached_json)
+
+    def fake_entity_analytics(_db, **kwargs):
+        captured.update(kwargs)
+        return {"entity": {"type": "product", "id": "product-1"}, "daily": []}
+
+    monkeypatch.setattr(reports_routes, "get_entity_analytics", fake_entity_analytics)
+    client = TestClient(app)
+
+    response = client.get(
+        (
+            "/reports/entity-analytics?entity_type=product&entity_id=product-1"
+            "&shop_name=Shop%20A&creator_name=Creator%20A&range_mode=LIFETIME"
+        ),
+        headers={"Authorization": "Bearer test-token"},
+    )
+
+    assert response.status_code == 200
+    assert captured["user_name"] == "SellerA"
+    assert captured["shop_name"] == "Shop A"
+    assert captured["creator_name"] is None
+    assert captured["range_mode"] == "lifetime"
+    assert captured["start_date"] is None
+    assert captured["end_date"] is None
+    assert captured["cache_key"][0] == "entity_analytics_v4"
+    assert "lifetime" in captured["cache_key"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "range_mode=forever",
+        "range_mode=lifetime&start_date=2026-07-01",
+    ],
+)
+def test_entity_analytics_rejects_invalid_range_mode_requests(monkeypatch, query):
+    app.dependency_overrides[verify_token] = lambda: {
+        "sub": "member-a",
+        "role": "user",
+        "seller_name": "SellerA",
+    }
+    app.dependency_overrides[get_db] = lambda: object()
+    monkeypatch.setattr(
+        reports_routes,
+        "cached_json",
+        lambda _key, _ttl, loader: loader(),
+    )
+    client = TestClient(app)
+
+    response = client.get(
+        (
+            "/reports/entity-analytics?entity_type=product&entity_id=product-1"
+            f"&{query}"
+        ),
+        headers={"Authorization": "Bearer test-token"},
+    )
+
+    assert response.status_code == 400
+
+
+def test_member_report_rejects_foreign_seller_filter():
+    app.dependency_overrides[verify_token] = lambda: {
+        "sub": "member-a",
+        "role": "user",
+        "seller_name": "SellerA",
+    }
+    app.dependency_overrides[get_db] = lambda: object()
+    client = TestClient(app)
+
+    response = client.get(
+        "/reports/summary?user_name=SellerB",
+        headers={"Authorization": "Bearer test-token"},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "You can only access your assigned seller data"
+
+
+def test_member_cannot_export_report():
+    app.dependency_overrides[verify_token] = lambda: {
+        "sub": "member-a",
+        "role": "user",
+        "seller_name": "SellerA",
+    }
+    app.dependency_overrides[get_db] = lambda: object()
+    client = TestClient(app)
+
+    response = client.get(
+        "/reports/export",
+        headers={"Authorization": "Bearer test-token"},
+    )
+
+    assert response.status_code == 403
+
+
+def test_lead_cannot_manage_team_members():
+    app.dependency_overrides[verify_token] = lambda: {
+        "sub": "lead-a",
+        "user_id": 17,
+        "role": "lead",
+        "seller_name": "",
+    }
+    client = TestClient(app)
+
+    response = client.get("/auth/users/17/team-members", headers={"Authorization": "Bearer test-token"})
+
+    assert response.status_code == 403
+
+
 def test_user_role_can_access_ai_partner_chat(monkeypatch):
     app.dependency_overrides[verify_token] = lambda: {"sub": "tester", "role": "user", "seller_name": "tester"}
     app.dependency_overrides[get_db] = lambda: object()
@@ -189,6 +359,7 @@ def test_user_role_can_access_ai_partner_chat(monkeypatch):
 
 
 def test_register_requires_email_field():
+    app.dependency_overrides[get_db] = lambda: object()
     client = TestClient(app)
 
     response = client.post(
@@ -241,6 +412,23 @@ def test_admin_scope_keeps_requested_filter():
     assert scoped_user_filter(payload, "SellerB") == "SellerB"
 
 
+def test_lead_is_read_only_and_has_no_direct_seller_scope():
+    payload = {"sub": "lead-a", "user_id": 17, "role": "lead", "seller_name": ""}
+
+    assert _validate_role("lead") == "lead"
+    assert _validate_account_seller_assignment(object(), "lead", None, "approved") is None
+    assert scoped_user_filter(payload) is None
+    assert request_scope_cache_key(payload) == "lead:17"
+
+    with pytest.raises(HTTPException) as exc:
+        _validate_account_seller_assignment(object(), "lead", "SellerA", "approved")
+    assert exc.value.status_code == 400
+
+    with pytest.raises(HTTPException) as exc:
+        verify_writable(payload)
+    assert exc.value.status_code == 403
+
+
 class FakeShopAccessDb:
     def __init__(self, owner=None):
         self.owner = owner
@@ -284,8 +472,10 @@ def test_approved_user_must_have_seller_assignment():
 class FakeSellerValidationDb:
     def __init__(self, exists):
         self.exists = exists
+        self.executed = []
 
     def execute(self, _statement, _params=None):
+        self.executed.append((str(_statement), _params or {}))
         return FakeResult((1,) if self.exists else None)
 
 
@@ -303,6 +493,79 @@ def test_approved_user_requires_existing_seller(monkeypatch):
 
     assert exc.value.status_code == 400
     assert exc.value.detail == "Seller does not exist"
+
+
+def test_approval_can_create_new_seller(monkeypatch):
+    monkeypatch.setattr("routes.auth.ensure_rbac_schema", lambda _db: None)
+    db = FakeSellerValidationDb(False)
+
+    assert _validate_account_seller_assignment(
+        db, "user", "NewSeller", "approved", create_missing=True
+    ) == "NewSeller"
+
+    insert_call = next(call for call in db.executed if "INSERT INTO sellers" in call[0])
+    assert insert_call[1] == {"seller_name": "NewSeller"}
+
+
+def test_admin_approval_assigns_seller_in_same_request(monkeypatch):
+    admin = SimpleNamespace(id=1, username="admin")
+    pending = SimpleNamespace(
+        id=7,
+        full_name="Pending User",
+        username="pending-user",
+        email="pending@example.com",
+        role="user",
+        seller_name=None,
+        approval_status="pending",
+        created_at=None,
+        updated_at=None,
+    )
+    approved = SimpleNamespace(
+        **{
+            **pending.__dict__,
+            "seller_name": "SellerA",
+            "approval_status": "approved",
+        }
+    )
+    target_results = iter([pending, approved])
+    validation = {}
+
+    monkeypatch.setattr("routes.auth._get_user_by_username", lambda *_args: admin)
+    monkeypatch.setattr("routes.auth._get_user_by_id", lambda *_args: next(target_results))
+    monkeypatch.setattr(
+        "routes.auth._validate_account_seller_assignment",
+        lambda _db, role, seller_name, approval_status, create_missing=False: validation.update({
+            "role": role,
+            "seller_name": seller_name,
+            "approval_status": approval_status,
+            "create_missing": create_missing,
+        }) or seller_name,
+    )
+    monkeypatch.setattr("routes.auth.record_audit", lambda *_args, **_kwargs: None)
+    db = FakeApprovalDb()
+
+    response = update_user_approval(
+        7,
+        UserApprovalRequest(approval_status="approved", seller_name="SellerA"),
+        payload={"sub": "admin", "role": "admin"},
+        db=db,
+    )
+
+    update_call = next(call for call in db.executed if "UPDATE users" in call[0])
+    assert validation == {
+        "role": "user",
+        "seller_name": "SellerA",
+        "approval_status": "approved",
+        "create_missing": True,
+    }
+    assert update_call[1] == {
+        "id": 7,
+        "approval_status": "approved",
+        "seller_name": "SellerA",
+    }
+    assert db.commits == 1
+    assert response["user"]["seller_name"] == "SellerA"
+    assert response["user"]["approval_status"] == "approved"
 
 
 def test_register_rejects_duplicate_email():

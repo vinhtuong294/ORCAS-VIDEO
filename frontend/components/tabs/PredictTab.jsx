@@ -3,7 +3,9 @@ import { useAppContext } from "../../context/AppContext";
 import { useAiPartner } from "../../context/AiPartnerContext";
 import { apiFetch } from "../../hooks/useApi";
 import { useTableView } from "../../hooks/useTableView";
+import { useMediaAssets } from "../../hooks/useMediaAssets";
 import { SortableHeader, TablePagination } from "../shared/TableControls";
+import MediaIdentityCell from "../shared/MediaIdentityCell";
 import MultiSelectDropdown from "../shared/MultiSelectDropdown";
 import SearchableSelect from "../shared/SearchableSelect";
 import PeriodFilter from "../shared/PeriodFilter";
@@ -15,6 +17,7 @@ import {
   fmtPct,
 } from "../../utils/formatters";
 import { UI_COLORS } from "../../utils/semanticColors";
+import EntityAnalyticsDrawer from "../analytics/EntityAnalyticsDrawer";
 
 const PUSH_LIKE = ["CONTINUE_UP_VIDEO", "PUSH_NO_UPLOAD", "TEST_BY_MAX_VIEW"];
 
@@ -24,7 +27,7 @@ function normalizeFilterValue(value) {
 
 function uniqueSorted(values, getLabel) {
   return [...new Set(values.filter(Boolean))]
-    .sort((a, b) => getLabel(a).localeCompare(getLabel(b), "vi"));
+    .sort((a, b) => getLabel(a).localeCompare(getLabel(b), "en"));
 }
 
 function buildSearchText(row) {
@@ -61,6 +64,7 @@ export default function PredictTab() {
   const [customRange, setCustomRange] = useState({ startDate: "", endDate: "" });
   const [snapshotStatus, setSnapshotStatus] = useState({ updating: false, status: "ready", generatedAt: null, error: "" });
   const [reloadKey, setReloadKey] = useState(0);
+  const [analyticsSelection, setAnalyticsSelection] = useState(null);
   const latestDataDate = useMemo(
     () => latestDateFrom(results.map((row) => row.last_report_date)) || latestDateFrom(dbStatus?.dates || []),
     [dbStatus?.dates, results]
@@ -193,6 +197,19 @@ export default function PredictTab() {
     sortCycle: "tri-state",
     resetKey: `predict-${creator}-${periodRange.startDate}-${periodRange.endDate}-${showOnlyPush}-${predictDecisionFilter}-${confidenceFilter}-${bottleneckFilter}-${dashboardUserFilter.join("|")}-${predictShopFilter}-${searchText}-${filtered.length}`,
   });
+  const productMediaItems = useMemo(
+    () => table.pageRows.map((row) => ({
+      entity_type: "product",
+      entity_id: row.product_id,
+      user_name: row.user_name,
+      shop_name: row.shop_name,
+    })),
+    [table.pageRows]
+  );
+  const {
+    getAsset: getProductMedia,
+    loading: productMediaLoading,
+  } = useMediaAssets(productMediaItems);
 
   const hasTableFilters = Boolean(
     searchText ||
@@ -392,7 +409,7 @@ export default function PredictTab() {
                 <SortableHeader sortKey="ctr" sortState={table.sortState} onSort={table.toggleSort}>CTR</SortableHeader>
                 <SortableHeader sortKey="ctor" sortState={table.sortState} onSort={table.toggleSort}>CTOR</SortableHeader>
                 <SortableHeader sortKey="avg_vv" sortState={table.sortState} onSort={table.toggleSort}>Avg VV</SortableHeader>
-                <SortableHeader sortKey="total_videos" sortState={table.sortState} onSort={table.toggleSort}>Vids</SortableHeader>
+                <SortableHeader sortKey="total_videos" sortState={table.sortState} onSort={table.toggleSort}>Videos observed</SortableHeader>
                 <SortableHeader sortKey="total_items_sold" sortState={table.sortState} onSort={table.toggleSort}>Sold</SortableHeader>
                 <SortableHeader sortKey="days_observed" sortState={table.sortState} onSort={table.toggleSort}>Days</SortableHeader>
                 <th className="th predict-decision-header">Recommend</th>
@@ -419,20 +436,42 @@ export default function PredictTab() {
                   const conf = getConfidenceUI(r.confidence);
                   const bn = getBottleneckUI(r.bottleneck_stage);
                   const score = r.score ?? r.avg_prob_push ?? 0;
+                  const mediaIdentity = {
+                    entity_type: "product",
+                    entity_id: r.product_id,
+                    user_name: r.user_name,
+                    shop_name: r.shop_name,
+                  };
+                  const mediaAsset = getProductMedia(mediaIdentity);
                   return (
                     <tr key={`${r.product_id || r.product}-${r.creator_name}-${i}`} className="tr-hover">
                       <td className="td font-bold text-primary">{r.user_name}</td>
                       <td className="td text-muted">{r.shop_name}</td>
                       <td className="td" style={{ fontWeight: 700 }}>{r.creator_name}</td>
                       <td className="td predict-product-cell" title={r.product_id ? `product_id: ${r.product_id}` : ""}>
-                        <span className="predict-product-name">{r.product}</span>
-                        <button
-                          onClick={() => analyzeTrend({ product: r.product, product_id: r.product_id, shop_name: r.shop_name, user_name: r.user_name })}
-                          title="Analyze product trend"
-                          style={{ marginLeft: 6, border: "none", background: "transparent", cursor: "pointer", fontSize: 11, padding: "0 2px", lineHeight: 1, verticalAlign: "middle", color: "#2563eb", fontWeight: 800 }}
-                        >
-                          AI
-                        </button>
+                        <MediaIdentityCell
+                          asset={mediaAsset}
+                          entityType="product"
+                          entityId={r.product_id}
+                          loading={productMediaLoading && !mediaAsset}
+                          title={r.product}
+                          onViewAnalytics={() =>
+                            setAnalyticsSelection({
+                              entityType: "product",
+                              entity: r,
+                            })
+                          }
+                          extraActions={(
+                            <button
+                              type="button"
+                              className="media-identity-cell__action"
+                              onClick={() => analyzeTrend({ product: r.product, product_id: r.product_id, shop_name: r.shop_name, user_name: r.user_name })}
+                              title="Analyze product trend"
+                            >
+                              AI
+                            </button>
+                          )}
+                        />
                       </td>
                       <td className="td" style={{ color: score >= 0.25 ? UI_COLORS.success : UI_COLORS.neutral, fontWeight: 700 }}>
                         {(score * 100).toFixed(1)}%
@@ -477,6 +516,13 @@ export default function PredictTab() {
           onPageSizeChange={table.setPageSize}
         />
       </div>
+      {analyticsSelection && (
+        <EntityAnalyticsDrawer
+          entityType={analyticsSelection.entityType}
+          entity={analyticsSelection.entity}
+          onClose={() => setAnalyticsSelection(null)}
+        />
+      )}
     </>
   );
 }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useAppContext } from "../context/AppContext";
 import { apiFetch } from "../hooks/useApi";
@@ -30,6 +30,13 @@ function TabIcon({ name }) {
       <svg {...common}>
         <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
         <path d="M10 21h4" />
+      </svg>
+    ),
+    trending: (
+      <svg {...common}>
+        <path d="M4 18 10 12l4 4 6-9" />
+        <path d="M15 7h5v5" />
+        <circle cx="6" cy="18" r="2" />
       </svg>
     ),
     predict: (
@@ -115,13 +122,15 @@ function formatTabLabel(label) {
   return label.charAt(0) + label.slice(1).toLowerCase();
 }
 
-const PRIMARY_MOBILE_TABS = ["dashboard", "alerts", "predict", "report"];
+const PRIMARY_MOBILE_TABS = ["dashboard", "trending", "alerts", "predict"];
 
 export default function Header({ authUser, onLogout, onAuthUserChange }) {
   const { activeTab, setActiveTab } = useAppContext();
   const [lightMode, setLightMode] = useState(() => localStorage.getItem("theme") === "light");
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
-  const [accountOpen, setAccountOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const accountMenuRef = useRef(null);
   const visibleTabs = getVisibleTabs(authUser);
   const active = visibleTabs.find((tab) => tab.key === activeTab) || visibleTabs[0];
   const primaryMobileTabs = visibleTabs.filter((tab) => PRIMARY_MOBILE_TABS.includes(tab.key));
@@ -144,9 +153,29 @@ export default function Header({ authUser, onLogout, onAuthUserChange }) {
     }
   }, [activeTab, setActiveTab, visibleTabs]);
 
+  useEffect(() => {
+    if (!accountMenuOpen) return undefined;
+
+    const closeAccountMenu = (event) => {
+      if (!accountMenuRef.current?.contains(event.target)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") setAccountMenuOpen(false);
+    };
+
+    document.addEventListener("pointerdown", closeAccountMenu);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", closeAccountMenu);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [accountMenuOpen]);
+
   return (
     <>
-      <aside className="sidebar">
+      <aside className={`sidebar ${accountMenuOpen ? "account-menu-open" : ""}`}>
         <div className="sidebar-brand">
           <div className="logo-glow">
             <img src="/ORCAS_WHITE.png" alt="ORCAS" className="sidebar-logo" />
@@ -183,25 +212,50 @@ export default function Header({ authUser, onLogout, onAuthUserChange }) {
             </button>
           </div>
           {authUser && (
-            <div className="sidebar-account-row">
+            <div className="sidebar-account-row" ref={accountMenuRef}>
               <button
                 type="button"
                 className="sidebar-account-button"
-                onClick={() => setAccountOpen(true)}
-                title="Account settings"
+                onClick={() => setAccountMenuOpen((open) => !open)}
+                title="Open account menu"
+                aria-haspopup="menu"
+                aria-expanded={accountMenuOpen}
               >
                 <div className="sidebar-footer-sub" style={{ fontWeight: 700, color: "var(--text-accent)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {authUser.full_name}
                 </div>
                 <div className="sidebar-footer-sub" style={{ fontSize: 10 }}>@{authUser.username}</div>
               </button>
-              <button
-                onClick={onLogout}
-                title="Log out"
-                className="app-logout-button"
-              >
-                Out
-              </button>
+              {accountMenuOpen && (
+                <div className="sidebar-account-menu" role="menu">
+                  <div className="sidebar-account-menu-summary">
+                    <div className="sidebar-account-menu-name">{authUser.full_name || authUser.username}</div>
+                    <div className="sidebar-account-menu-email">{authUser.email || `@${authUser.username}`}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="sidebar-account-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      setAccountModalOpen(true);
+                    }}
+                  >
+                    Change password
+                  </button>
+                  <button
+                    type="button"
+                    className="sidebar-account-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onLogout();
+                    }}
+                  >
+                    Sign out
+                  </button>
+                </div>
+              )}
             </div>
           )}
           {!authUser && <div className="sidebar-footer-sub">ORCAS Team</div>}
@@ -272,10 +326,10 @@ export default function Header({ authUser, onLogout, onAuthUserChange }) {
         </div>
       )}
 
-      {authUser && accountOpen && (
+      {authUser && accountModalOpen && (
         <AccountSettingsModal
           authUser={authUser}
-          onClose={() => setAccountOpen(false)}
+          onClose={() => setAccountModalOpen(false)}
           onAuthUserChange={onAuthUserChange}
         />
       )}

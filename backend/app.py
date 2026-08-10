@@ -11,14 +11,24 @@ from routes.videos import router as videos_router
 from routes.creators import router as creators_router
 from routes.predictions import router as predictions_router
 from services.cache import cache_stats
+from services.media_service import crawler_safety_status
+from services.media_warmup import initialize_media_warmup, media_warmup_status, stop_media_warmup
 from services.prediction_store import ensure_prediction_schema, initialize_prediction_refresh, prediction_status
 from services.rbac_service import ADMIN_SCOPE, ensure_rbac_schema, set_database_scope
+from services.trending_service import (
+    ensure_trending_schema,
+    initialize_trending_bot,
+    stop_trending_bot,
+    trending_bot_status,
+)
 from routes.shops import router as shops_router
 from routes.auth import router as auth_router
 from routes.tiktok import router as tiktok_router
 from routes.ai import router as ai_router
 from routes.alerts import router as alerts_router
 from routes.reports import router as reports_router
+from routes.media import router as media_router
+from routes.trending import router as trending_router
 
 
 @asynccontextmanager
@@ -27,10 +37,19 @@ async def lifespan(_app):
         set_database_scope(db, ADMIN_SCOPE)
         ensure_prediction_schema(db)
         ensure_rbac_schema(db)
+        ensure_trending_schema(db)
     warm_on_start = os.getenv("PREDICT_WARM_CACHE_ON_START", "1").strip().lower()
     if warm_on_start not in {"0", "false", "no", "off"}:
         initialize_prediction_refresh()
-    yield
+    media_warm_on_start = os.getenv("MEDIA_WARM_CACHE_ON_START", "1").strip().lower()
+    if media_warm_on_start not in {"0", "false", "no", "off"}:
+        initialize_media_warmup()
+    initialize_trending_bot()
+    try:
+        yield
+    finally:
+        stop_trending_bot()
+        stop_media_warmup()
 
 
 app = FastAPI(title="TikTok Video Push Decision API", lifespan=lifespan)
@@ -55,8 +74,17 @@ def healthz():
     with SessionLocal() as db:
         set_database_scope(db, ADMIN_SCOPE)
         predict = prediction_status(db)
+        trending = trending_bot_status(db)
     predict.pop("error", None)
-    return {"status": "ok", "database": database, "predict": predict, "cache": cache_stats()}
+    return {
+        "status": "ok",
+        "database": database,
+        "predict": predict,
+        "cache": cache_stats(),
+        "media_warmup": media_warmup_status(),
+        "crawler_safety": crawler_safety_status(),
+        "trending": trending,
+    }
 
 
 cors_origins = [
@@ -84,3 +112,5 @@ app.include_router(tiktok_router)
 app.include_router(ai_router)
 app.include_router(alerts_router)
 app.include_router(reports_router)
+app.include_router(media_router)
+app.include_router(trending_router)

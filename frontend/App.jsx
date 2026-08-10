@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { AppProvider, useAppContext } from "./context/AppContext";
 import { AiPartnerProvider } from "./context/AiPartnerContext";
 import AiPartnerWidget from "./components/AiPartnerWidget";
+import CaptchaChallengeModal from "./components/CaptchaChallengeModal";
 import { useInitialData } from "./hooks/useInitialData";
 import { apiFetch } from "./hooks/useApi";
 import { getPeriodDateRange } from "./utils/datePeriods";
@@ -10,6 +11,7 @@ import Header from "./components/Header";
 import FilterBar from "./components/FilterBar";
 import LoginPage from "./components/LoginPage";
 import DashboardTab from "./components/tabs/DashboardTab";
+import TrendingViewTab from "./components/tabs/TrendingViewTab";
 import AlertsTab from "./components/tabs/AlertsTab";
 import PredictTab from "./components/tabs/PredictTab";
 import OriginalTab from "./components/tabs/OriginalTab";
@@ -76,10 +78,12 @@ export default function App() {
       if (last7Dates.endDate) params.set("end_date", last7Dates.endDate);
       const reportQuery = params.toString() ? `?${params.toString()}` : "";
 
-      if (authUser?.role === "admin") {
+      if (["admin", "lead"].includes(authUser?.role)) {
         apiFetch(`/reports/summary${reportQuery}`, { cacheTtlMs: 300_000 }).catch(() => {});
       }
-      apiFetch("/alerts", { cacheTtlMs: 300_000 }).catch(() => {});
+      if (authUser?.role !== "lead") {
+        apiFetch("/alerts", { cacheTtlMs: 300_000 }).catch(() => {});
+      }
     }, 1500);
 
     return () => window.clearTimeout(timeoutId);
@@ -106,6 +110,7 @@ export default function App() {
 
         {/* AI Partner nổi — hiện ở mọi trang, giữ lịch sử chat */}
         <AiPartnerWidget />
+        <CaptchaChallengeModal authUser={authUser} />
       </AiPartnerProvider>
     </AppProvider>
   );
@@ -129,7 +134,7 @@ function AppContent({ authUser }) {
 
   return (
     <>
-      {!["predict", "database", "dashboard", "alerts", "report", "shops"].includes(activeTab) && (
+      {!["predict", "database", "dashboard", "trending", "alerts", "report", "shops"].includes(activeTab) && (
         <FilterBar>
           {activeTab === "original" && (
             <>
@@ -157,6 +162,7 @@ function AppContent({ authUser }) {
       )}
 
       {activeTab === "dashboard" && <DashboardTab />}
+      {activeTab === "trending" && <TrendingViewTab />}
       {activeTab === "alerts" && <AlertsTab />}
       {activeTab === "predict" && <PredictTab />}
       {activeTab === "original" && (

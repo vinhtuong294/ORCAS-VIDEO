@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { createPortal } from "react-dom";
+import { Clock3, X } from "lucide-react";
 import { apiFetch } from "../../hooks/useApi";
 import { useAppContext } from "../../context/AppContext";
 import { useTableView } from "../../hooks/useTableView";
@@ -34,6 +36,14 @@ const SCOPE_META = {
 };
 
 const SCOPE_FILTERS = ["video", "product", "account"];
+
+const REPORT_STATUS_FILTERS = [
+  { value: "all", label: "All" },
+  { value: "pending", label: "Pending" },
+  { value: "overdue", label: "Overdue" },
+  { value: "resolved", label: "Resolved" },
+  { value: "dismissed", label: "Dismissed" },
+];
 
 const METRIC_LABELS = {
   span_days: "Days",
@@ -151,20 +161,54 @@ function uniqueSelectOptions(values, allLabel) {
   return [{ value: "", label: allLabel }, ...unique.map((value) => ({ value, label: value }))];
 }
 
+function isAlertOverdueAt(alert, nowMs) {
+  if ((alert?.status || "active") !== "active") return false;
+  const deadline = new Date(alert?.deadline_at || "").getTime();
+  return Number.isFinite(deadline) ? nowMs >= deadline : Boolean(alert?.is_overdue);
+}
+
+function alertLifecycleStatus(alert, nowMs) {
+  const status = alert?.status || "active";
+  if (status !== "active") return status;
+  return isAlertOverdueAt(alert, nowMs) ? "overdue" : "pending";
+}
+
+function formatCountdown(deadlineAt, nowMs) {
+  const deadlineMs = new Date(deadlineAt || "").getTime();
+  if (!Number.isFinite(deadlineMs)) return "";
+  const deltaMs = deadlineMs - nowMs;
+  const totalMinutes = Math.floor(Math.abs(deltaMs) / 60000);
+  if (totalMinutes < 1) return deltaMs >= 0 ? "Less than 1m left" : "Overdue by less than 1m";
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  const parts = [
+    days > 0 ? `${days}d` : null,
+    hours > 0 || days > 0 ? `${hours}h` : null,
+    `${minutes}m`,
+  ].filter(Boolean).join(" ");
+  return deltaMs >= 0 ? `${parts} left` : `Overdue by ${parts}`;
+}
+
 export default function AlertsTab() {
   const { sortedShops, authUser, alertView, setAlertView } = useAppContext();
   const isAdmin = authUser?.role === "admin";
+  const isLead = authUser?.role === "lead";
   const sellerOptions = [...new Set((sortedShops || []).map((shop) => shop.user_name).filter(Boolean))].sort();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const activeAlertTab = alertView?.kind === "negative" ? "negative" : "positive";
+  const activeAlertTab = ["negative", "report"].includes(alertView?.kind) ? alertView.kind : "positive";
   const negTypeFilter = NEGATIVE_TYPE_KEYS.includes(alertView?.type) ? alertView.type : "all";
   const [sellerFilter, setSellerFilter] = useState([]);
   const [shopFilter, setShopFilter] = useState("");
   const [channelFilter, setChannelFilter] = useState("");
   const [scopeFilter, setScopeFilter] = useState("all");
-  const [showHandled, setShowHandled] = useState(false);
+  const [reportStatusFilter, setReportStatusFilter] = useState("all");
+  const [actionDialog, setActionDialog] = useState(null);
+  const [actionSubmitting, setActionSubmitting] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const selectAlertTab = (kind) => setAlertView({ kind, type: "all" });
   const selectNegativeType = (type) => setAlertView({ kind: "negative", type });
@@ -182,52 +226,64 @@ export default function AlertsTab() {
 
   useEffect(load, []);
 
-  const updateAlertStatus = async (alert, status) => {
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const updateAlertStatus = async (alert, status, note = null) => {
     const alertKey = alertSignature(alert);
-    const previous = data;
-    setData((current) => ({
-      ...current,
-      alerts: (current?.alerts || []).map((item) => (
-        alertSignature(item) === alertKey
-          ? { ...item, status, is_overdue: false, handled_by: authUser?.username || null }
-          : item
-      )),
-    }));
+    setActionSubmitting(true);
+    setActionError("");
     try {
-      await apiFetch("/alerts/state", {
+      const result = await apiFetch("/alerts/state", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           alert_key: alertKey,
           status,
           seller_name: alert.seller_name || alert?.entity?.user_name || null,
+          note,
         }),
       });
+      setData((current) => ({
+        ...current,
+        alerts: (current?.alerts || []).map((item) => (
+          alertSignature(item) === alertKey ? { ...item, ...result } : item
+        )),
+      }));
+      setActionDialog(null);
+      return true;
     } catch (requestError) {
-      setData(previous);
-      setError(requestError.message || "Unable to update alert");
+      const message = requestError.message || "Unable to update alert";
+      if (actionDialog) setActionError(message);
+      else setError(message);
+      return false;
+    } finally {
+      setActionSubmitting(false);
     }
+  };
+
+  const openActionDialog = (alert, status) => {
+    setActionError("");
+    setActionDialog({ alert, status });
   };
 
   const alerts = data?.alerts || [];
   const summary = data?.summary || { total: 0, by_type: {} };
   const daysBehind = data?.days_behind_today;
 
-  const activeAlerts = useMemo(
-    () => alerts.filter((alert) => (alert.status || "active") === "active"),
-    [alerts]
-  );
   const shopOptions = useMemo(() => {
-    const alertShopNames = activeAlerts.map((alert) => entityValue(alert, "shop_name"));
+    const alertShopNames = alerts.map((alert) => entityValue(alert, "shop_name"));
     const configuredShopNames = (sortedShops || []).map((shop) => shop.shop_name);
     return uniqueSelectOptions([...configuredShopNames, ...alertShopNames], "All shops");
-  }, [activeAlerts, sortedShops]);
+  }, [alerts, sortedShops]);
   const channelOptions = useMemo(
-    () => uniqueSelectOptions(activeAlerts.map((alert) => entityValue(alert, "creator_name")), "All channels"),
-    [activeAlerts]
+    () => uniqueSelectOptions(alerts.map((alert) => entityValue(alert, "creator_name")), "All channels"),
+    [alerts]
   );
   const entityFilteredAlerts = useMemo(
-    () => activeAlerts.filter((alert) => {
+    () => alerts.filter((alert) => {
       const seller = entityValue(alert, "user_name");
       const shop = entityValue(alert, "shop_name");
       const channel = entityValue(alert, "creator_name");
@@ -236,57 +292,78 @@ export default function AlertsTab() {
       if (channelFilter && channel !== channelFilter) return false;
       return true;
     }),
-    [activeAlerts, channelFilter, sellerFilter, shopFilter]
+    [alerts, channelFilter, sellerFilter, shopFilter]
   );
+  const activeEntityFilteredAlerts = useMemo(
+    () => entityFilteredAlerts.filter((alert) => (alert.status || "active") === "active"),
+    [entityFilteredAlerts]
+  );
+  const scopeSourceAlerts = activeAlertTab === "report" ? entityFilteredAlerts : activeEntityFilteredAlerts;
   const scopeCounts = useMemo(
     () => SCOPE_FILTERS.reduce(
       (counts, scope) => ({
         ...counts,
-        [scope]: entityFilteredAlerts.filter((alert) => alert.scope === scope).length,
+        [scope]: scopeSourceAlerts.filter((alert) => alert.scope === scope).length,
       }),
-      { all: entityFilteredAlerts.length }
+      { all: scopeSourceAlerts.length }
     ),
-    [entityFilteredAlerts]
+    [scopeSourceAlerts]
   );
-  const filteredAlerts = useMemo(
+  const activeFilteredAlerts = useMemo(
+    () => activeEntityFilteredAlerts.filter((alert) => scopeFilter === "all" || alert.scope === scopeFilter),
+    [activeEntityFilteredAlerts, scopeFilter]
+  );
+  const reportBaseAlerts = useMemo(
     () => entityFilteredAlerts.filter((alert) => scopeFilter === "all" || alert.scope === scopeFilter),
     [entityFilteredAlerts, scopeFilter]
   );
 
   const posRows = useMemo(
-    () => filteredAlerts.filter((alert) => alert.kind === "opportunity"),
-    [filteredAlerts]
+    () => activeFilteredAlerts.filter((alert) => alert.kind === "opportunity"),
+    [activeFilteredAlerts]
   );
   const negAll = useMemo(
-    () => filteredAlerts.filter((alert) => alert.kind !== "opportunity"),
-    [filteredAlerts]
+    () => activeFilteredAlerts.filter((alert) => alert.kind !== "opportunity"),
+    [activeFilteredAlerts]
   );
   const negRows = useMemo(
     () => negAll.filter((alert) => negTypeFilter === "all" || alert.type === negTypeFilter),
     [negAll, negTypeFilter]
   );
-  const handledAll = useMemo(
-    () => alerts.filter((alert) => (alert.status || "active") !== "active"),
-    [alerts]
+  const reportStatusCounts = useMemo(
+    () => reportBaseAlerts.reduce((counts, alert) => {
+      const status = alertLifecycleStatus(alert, nowMs);
+      counts.all += 1;
+      counts[status] += 1;
+      return counts;
+    }, { all: 0, pending: 0, overdue: 0, resolved: 0, dismissed: 0 }),
+    [nowMs, reportBaseAlerts]
+  );
+  const reportRows = useMemo(
+    () => reportBaseAlerts.filter((alert) => (
+      reportStatusFilter === "all" || alertLifecycleStatus(alert, nowMs) === reportStatusFilter
+    )),
+    [nowMs, reportBaseAlerts, reportStatusFilter]
   );
 
-  const activeRows = activeAlertTab === "positive" ? posRows : negRows;
+  const activeRows = activeAlertTab === "positive" ? posRows : activeAlertTab === "negative" ? negRows : reportRows;
   const table = useTableView(activeRows, {
     defaultPageSize: 10,
-    resetKey: `alerts-${activeAlertTab}-${scopeFilter}-${negTypeFilter}-${sellerFilter.join("|")}-${shopFilter}-${channelFilter}-${handledAll.length}-${activeRows.length}`,
+    resetKey: `alerts-${activeAlertTab}-${scopeFilter}-${negTypeFilter}-${reportStatusFilter}-${sellerFilter.join("|")}-${shopFilter}-${channelFilter}-${activeRows.length}`,
   });
 
   const generatedLabel = data?.generated_at
     ? formatReportingTime(data.generated_at)
     : null;
   const alertDelayDays = typeof daysBehind === "number" ? Math.max(daysBehind - 1, 0) : null;
-  const hasAlertFilters = sellerFilter.length > 0 || Boolean(shopFilter) || Boolean(channelFilter) || scopeFilter !== "all" || negTypeFilter !== "all";
+  const hasAlertFilters = sellerFilter.length > 0 || Boolean(shopFilter) || Boolean(channelFilter) || scopeFilter !== "all" || negTypeFilter !== "all" || reportStatusFilter !== "all";
   const resetAlertFilters = () => {
     setSellerFilter([]);
     setShopFilter("");
     setChannelFilter("");
     setScopeFilter("all");
-    selectNegativeType("all");
+    setReportStatusFilter("all");
+    setAlertView((current) => ({ ...current, type: "all" }));
   };
 
   return (
@@ -327,6 +404,13 @@ export default function AlertsTab() {
               onClick={() => selectAlertTab("negative")}
             >
               NEGATIVE <span>{negAll.length}</span>
+            </button>
+            <button
+              type="button"
+              className={`alerts-kind-tab report ${activeAlertTab === "report" ? "active" : ""}`}
+              onClick={() => selectAlertTab("report")}
+            >
+              REPORT <span>{alerts.length}</span>
             </button>
           </div>
 
@@ -404,6 +488,21 @@ export default function AlertsTab() {
               })}
             </div>
           )}
+
+          {activeAlertTab === "report" && (
+            <div className="alerts-sub-chip-list alerts-report-statuses">
+              {REPORT_STATUS_FILTERS.map((filter) => (
+                <SubChip
+                  key={filter.value}
+                  active={reportStatusFilter === filter.value}
+                  onClick={() => setReportStatusFilter(filter.value)}
+                  label={filter.label}
+                  count={reportStatusCounts[filter.value]}
+                  color={filter.value === "overdue" ? "#ef4444" : filter.value === "resolved" ? "#22c55e" : undefined}
+                />
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -429,21 +528,28 @@ export default function AlertsTab() {
       ) : (
         <div className="table-scroll-container alerts-table-shell">
           <div className="grid-title alerts-grid-title">
-            {activeAlertTab === "positive" ? "Positive Alerts" : "Negative Alerts"}
+            {activeAlertTab === "positive" ? "Positive Alerts" : activeAlertTab === "negative" ? "Negative Alerts" : "Alert Report"}
           </div>
           <table className="alerts-feed-table">
             <tbody>
-              {table.pageRows.map((alert) => (
-                <tr key={alertSignature(alert)} className="alerts-split-row">
-                  <td className="alerts-split-td" style={{ borderLeft: `3px solid ${getSevColor(alert)}` }}>
-                    <AlertCell
-                      alert={alert}
-                      onResolve={() => updateAlertStatus(alert, "resolved")}
-                      onDismiss={() => updateAlertStatus(alert, "dismissed")}
-                    />
-                  </td>
-                </tr>
-              ))}
+              {table.pageRows.map((alert) => {
+                const handledMode = (alert.status || "active") !== "active";
+                return (
+                  <tr key={alertSignature(alert)} className="alerts-split-row">
+                    <td className="alerts-split-td" style={{ borderLeft: `3px solid ${getSevColor(alert)}` }}>
+                      <AlertCell
+                        alert={alert}
+                        nowMs={nowMs}
+                        handledMode={handledMode}
+                        readOnly={isLead}
+                        onResolve={() => openActionDialog(alert, "resolved")}
+                        onDismiss={() => openActionDialog(alert, "dismissed")}
+                        onRestore={() => updateAlertStatus(alert, "active")}
+                      />
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
           <TablePagination
@@ -455,41 +561,30 @@ export default function AlertsTab() {
         </div>
       )}
 
-      {handledAll.length > 0 && (
-        <div>
-          <button onClick={() => setShowHandled((value) => !value)} className="alert-dismissed-toggle">
-            {showHandled ? "Hide" : "Show"} Handled ({handledAll.length})
-          </button>
-          {showHandled && (
-            <div className="alert-dismissed-list">
-              {handledAll.map((alert) => (
-                <div
-                  key={alertSignature(alert)}
-                  className="card alert-dismissed-card"
-                  style={{ margin: 0, padding: "12px 16px", borderLeft: `3px solid ${getSevColor(alert)}` }}
-                >
-                  <AlertCell
-                    alert={alert}
-                    handledMode
-                    onRestore={() => updateAlertStatus(alert, "active")}
-                  />
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+      {actionDialog && !isLead && (
+        <AlertActionModal
+          key={`${alertSignature(actionDialog.alert)}-${actionDialog.status}`}
+          action={actionDialog}
+          error={actionError}
+          submitting={actionSubmitting}
+          onClose={() => !actionSubmitting && setActionDialog(null)}
+          onSubmit={(note) => updateAlertStatus(actionDialog.alert, actionDialog.status, note)}
+        />
       )}
     </div>
   );
 }
 
-function AlertCell({ alert, onResolve, onDismiss, onRestore, handledMode }) {
+function AlertCell({ alert, onResolve, onDismiss, onRestore, handledMode, nowMs, readOnly }) {
   const [open, setOpen] = useState(false);
   const typeMeta = TYPE_META[alert.type] || { label: alert.type, color: "#94a3b8", bg: "rgba(148,163,184,0.1)", border: "rgba(148,163,184,0.2)" };
   const scopeMeta = SCOPE_META[alert.scope] || { label: alert.scope || "Alert", color: "#94a3b8" };
   const localizedText = getAlertText(alert);
   const entity = alert.entity || {};
   const metrics = Object.entries(alert.metrics || {});
+  const lifecycleStatus = alertLifecycleStatus(alert, nowMs);
+  const isOverdue = lifecycleStatus === "overdue";
+  const countdown = formatCountdown(alert.deadline_at, nowMs);
   const entityTags = [
     entity.creator_name,
     entity.shop_name,
@@ -517,7 +612,10 @@ function AlertCell({ alert, onResolve, onDismiss, onRestore, handledMode }) {
         >
           {typeMeta.label}
         </span>
-        {alert.is_overdue && <span className="alert-overdue-badge">Overdue</span>}
+        {!handledMode && isOverdue && <span className="alert-overdue-badge">Overdue</span>}
+        {!handledMode && !isOverdue && (
+          <span className="alert-state-badge pending">Pending</span>
+        )}
         {handledMode && (
           <span className={`alert-state-badge ${alert.status || "dismissed"}`}>
             {alert.status === "resolved" ? "Resolved" : "Dismissed"}
@@ -537,6 +635,22 @@ function AlertCell({ alert, onResolve, onDismiss, onRestore, handledMode }) {
               Notified (US, GMT-7): {formatReportingDateTime(alert.first_seen_at)}
             </span>
           )}
+          {alert.deadline_at && (
+            <span className="alert-report-date">
+              Deadline (US, GMT-7): {formatReportingDateTime(alert.deadline_at)}
+            </span>
+          )}
+          {!handledMode && countdown && (
+            <span className={`alert-countdown ${isOverdue ? "overdue" : ""}`}>
+              <Clock3 size={12} aria-hidden="true" />
+              {countdown}
+            </span>
+          )}
+          {handledMode && alert.handled_at && (
+            <span className="alert-report-date">
+              Handled (US, GMT-7): {formatReportingDateTime(alert.handled_at)}
+            </span>
+          )}
         </div>
       </div>
 
@@ -545,6 +659,14 @@ function AlertCell({ alert, onResolve, onDismiss, onRestore, handledMode }) {
           <span key={`${tag}-${index}`} className="alert-entity-tag">{tag}</span>
         ))}
       </div>
+
+      {handledMode && alert.handling_note && (
+        <div className="alert-handling-note">
+          <span>Note</span>
+          <p>{alert.handling_note}</p>
+          {alert.handled_by && <small>By {alert.handled_by}</small>}
+        </div>
+      )}
 
       {open && metrics.length > 0 && (
         <div className="alert-metrics-grid">
@@ -560,19 +682,92 @@ function AlertCell({ alert, onResolve, onDismiss, onRestore, handledMode }) {
       )}
 
       <div className="alert-actions">
-        {handledMode ? (
+        {readOnly ? (
+          metrics.length > 0 && (
+            <ActionBtn onClick={() => setOpen((value) => !value)} primary>{open ? "Hide" : "Details"}</ActionBtn>
+          )
+        ) : handledMode ? (
           <ActionBtn onClick={onRestore}>Restore</ActionBtn>
         ) : (
           <>
             {metrics.length > 0 && (
               <ActionBtn onClick={() => setOpen((value) => !value)} primary>{open ? "Hide" : "Details"}</ActionBtn>
             )}
-            <ActionBtn onClick={onResolve} success>Resolved</ActionBtn>
+            <ActionBtn onClick={onResolve} success>Resolve</ActionBtn>
             <ActionBtn onClick={onDismiss}>Dismiss</ActionBtn>
           </>
         )}
       </div>
     </div>
+  );
+}
+
+function AlertActionModal({ action, error, submitting, onClose, onSubmit }) {
+  const [note, setNote] = useState("");
+  const isResolve = action.status === "resolved";
+  const title = isResolve ? "Resolve alert" : "Dismiss alert";
+
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape" && !submitting) onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose, submitting]);
+
+  const handleSubmit = (event) => {
+    event.preventDefault();
+    const value = note.trim();
+    if (!value || submitting) return;
+    onSubmit(value);
+  };
+
+  return createPortal(
+    <div className="manage-modal-backdrop" role="presentation" onMouseDown={onClose}>
+      <section
+        className="manage-modal alert-action-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="alert-action-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="manage-modal-header">
+          <h2 id="alert-action-title">{title}</h2>
+          <button type="button" className="account-modal-close" onClick={onClose} disabled={submitting} aria-label="Close">
+            <X size={18} aria-hidden="true" />
+          </button>
+        </div>
+        <form className="manage-modal-form" onSubmit={handleSubmit}>
+          <label className="manage-form-field">
+            <span>{isResolve ? "Resolution note" : "Dismissal reason"}</span>
+            <textarea
+              className="input alert-action-note-input"
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              maxLength={2000}
+              placeholder={isResolve ? "What was done?" : "Why is this alert being dismissed?"}
+              autoFocus
+              required
+            />
+          </label>
+          <div className="alert-action-note-meta">
+            <span>{note.length} / 2000</span>
+            {error && <span className="alert-action-modal-error">{error}</span>}
+          </div>
+          <div className="manage-modal-actions">
+            <button type="button" className="alert-action-button" onClick={onClose} disabled={submitting}>Cancel</button>
+            <button
+              type="submit"
+              className={`alert-action-button ${isResolve ? "success" : "danger"}`}
+              disabled={!note.trim() || submitting}
+            >
+              {submitting ? "Saving..." : isResolve ? "Resolve" : "Dismiss"}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>,
+    document.body
   );
 }
 

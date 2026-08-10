@@ -5,7 +5,7 @@ from typing import Optional
 from fastapi import APIRouter, UploadFile, File, Depends, HTTPException, Form, Query
 from database import get_db
 from models.product import DeleteRequest
-from routes.auth import require_shop_access, scoped_user_filter, verify_admin, verify_token
+from routes.auth import require_shop_access, scoped_user_filter, verify_admin, verify_token, verify_writable
 from services.rbac_service import record_audit
 from services.video_service import (
     check_data_exists,
@@ -29,7 +29,7 @@ def import_videos(
     file: UploadFile = File(...),
     report_date: str = Form(...),
     shop_name: str = Form(...),
-    payload=Depends(verify_token),
+    payload=Depends(verify_writable),
     db=Depends(get_db),
 ):
     logging.info(f"--- IMPORTING DATA FOR DATE: {report_date} ---")
@@ -73,7 +73,7 @@ def original_summary(
     db=Depends(get_db),
 ):
     try:
-        return get_original_summary(db, creator_name, shop_name, scoped_user_filter(payload, user_name), start_date, end_date)
+        return get_original_summary(db, creator_name, shop_name, scoped_user_filter(payload, user_name, db), start_date, end_date)
     except HTTPException:
         raise
     except Exception as e:
@@ -93,7 +93,7 @@ def original_detail(
     db=Depends(get_db),
 ):
     try:
-        return get_original_detail(db, creator_name, shop_name, scoped_user_filter(payload, user_name), start_date, end_date, search)
+        return get_original_detail(db, creator_name, shop_name, scoped_user_filter(payload, user_name, db), start_date, end_date, search)
     except HTTPException:
         raise
     except Exception as e:

@@ -4,24 +4,34 @@ from threading import Lock
 
 from sqlalchemy import text
 
+from services.media_service import ensure_media_schema
+
 
 _SCHEMA_LOCK = Lock()
 _SCHEMA_READY = False
 ADMIN_SCOPE = "__admin__"
 DENY_SCOPE = "__deny__"
+ALERT_SLA_HOURS = 72
+MAX_ALERT_NOTE_LENGTH = 2000
 
 
-def set_database_scope(db, seller_scope):
+def set_database_scope(db, seller_scope, lead_user_id=None):
     """Store the scope on the ORM session and apply it to this transaction.
 
     The database module reapplies this value whenever SQLAlchemy starts a new
     transaction, including after a commit checks out a different connection.
     """
     seller_scope = str(seller_scope or DENY_SCOPE)
+    lead_user_id = str(lead_user_id or "")
     db.info["seller_scope"] = seller_scope
+    db.info["lead_user_id"] = lead_user_id
     db.execute(
         text("SELECT set_config('app.seller_scope', :seller_scope, true)"),
         {"seller_scope": seller_scope},
+    )
+    db.execute(
+        text("SELECT set_config('app.lead_user_id', :lead_user_id, true)"),
+        {"lead_user_id": lead_user_id},
     )
 
 
@@ -33,6 +43,10 @@ def ensure_rbac_schema(db):
     with _SCHEMA_LOCK:
         if _SCHEMA_READY:
             return
+
+        # Media is a tenant-scoped dimension. Create it before applying the
+        # same forced row-level policy used by the operational fact tables.
+        ensure_media_schema(db)
 
         db.execute(text("""
             CREATE TABLE IF NOT EXISTS sellers (
@@ -57,6 +71,7 @@ def ensure_rbac_schema(db):
             ON CONFLICT (seller_name) DO NOTHING
         """))
         db.execute(text("UPDATE users SET seller_name = NULL WHERE TRIM(COALESCE(seller_name, '')) = ''"))
+        db.execute(text("UPDATE users SET role = 'user' WHERE role IS NULL OR role NOT IN ('admin', 'lead', 'user')"))
         db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"))
         db.execute(text("ALTER TABLE shops ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"))
 
@@ -113,11 +128,49 @@ def ensure_rbac_schema(db):
                 occurred_on DATE,
                 first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                deadline_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '72 hours'),
                 status_changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 handled_by TEXT,
+                handled_at TIMESTAMPTZ,
+                handling_note TEXT,
                 PRIMARY KEY (seller_name, alert_key),
                 CONSTRAINT alert_events_status_check CHECK (status IN ('active', 'resolved', 'dismissed'))
             )
+        """))
+        db.execute(text("ALTER TABLE alert_events ADD COLUMN IF NOT EXISTS deadline_at TIMESTAMPTZ"))
+        db.execute(text("ALTER TABLE alert_events ADD COLUMN IF NOT EXISTS handled_at TIMESTAMPTZ"))
+        db.execute(text("ALTER TABLE alert_events ADD COLUMN IF NOT EXISTS handling_note TEXT"))
+        db.execute(text("""
+            UPDATE alert_events
+            SET deadline_at = first_seen_at + INTERVAL '72 hours'
+            WHERE deadline_at IS NULL
+        """))
+        db.execute(text("""
+            ALTER TABLE alert_events
+            ALTER COLUMN deadline_at SET DEFAULT (NOW() + INTERVAL '72 hours')
+        """))
+        db.execute(text("ALTER TABLE alert_events ALTER COLUMN deadline_at SET NOT NULL"))
+        db.execute(text("""
+            CREATE TABLE IF NOT EXISTS lead_members (
+                lead_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                member_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (lead_user_id, member_user_id),
+                CONSTRAINT lead_members_not_self CHECK (lead_user_id <> member_user_id)
+            )
+        """))
+        db.execute(text("CREATE INDEX IF NOT EXISTS ix_lead_members_member ON lead_members (member_user_id)"))
+        db.execute(text("""
+            DELETE FROM lead_members membership
+            USING users lead, users member
+            WHERE membership.lead_user_id = lead.id
+              AND membership.member_user_id = member.id
+              AND (
+                  lead.role <> 'lead'
+                  OR member.role <> 'user'
+                  OR member.approval_status <> 'approved'
+                  OR member.seller_name IS NULL
+              )
         """))
         db.execute(text("""
             CREATE TABLE IF NOT EXISTS audit_logs (
@@ -143,6 +196,7 @@ def ensure_rbac_schema(db):
         db.execute(text("CREATE INDEX IF NOT EXISTS ix_audit_logs_resource ON audit_logs (resource_type, resource_key, created_at DESC)"))
         db.execute(text("CREATE INDEX IF NOT EXISTS ix_alert_events_seller_status ON alert_events (seller_name, status, first_seen_at DESC)"))
         db.execute(text("CREATE INDEX IF NOT EXISTS ix_alert_events_last_seen ON alert_events (last_seen_at DESC)"))
+        db.execute(text("CREATE INDEX IF NOT EXISTS ix_alert_events_status_deadline ON alert_events (status, deadline_at)"))
 
         db.execute(text("DROP INDEX IF EXISTS uniq_user_video_date"))
         db.execute(text("DROP INDEX IF EXISTS ux_video_user_date"))
@@ -161,10 +215,9 @@ def ensure_rbac_schema(db):
                     ADD CONSTRAINT users_seller_fk FOREIGN KEY (seller_name)
                     REFERENCES sellers(seller_name) ON UPDATE CASCADE ON DELETE SET NULL;
                 END IF;
-                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_role_check') THEN
-                    ALTER TABLE users
-                    ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'user'));
-                END IF;
+                ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+                ALTER TABLE users
+                ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'lead', 'user'));
                 IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_approval_check') THEN
                     ALTER TABLE users
                     ADD CONSTRAINT users_approval_check CHECK (approval_status IN ('pending', 'approved'));
@@ -181,6 +234,7 @@ def ensure_rbac_schema(db):
             "tiktok_videos",
             "creator_upload_status",
             "creator_statuses",
+            "media_assets",
             "prediction_results",
         ):
             db.execute(text(f"ALTER TABLE {table_name} ENABLE ROW LEVEL SECURITY"))
@@ -191,6 +245,15 @@ def ensure_rbac_schema(db):
                 USING (
                     current_setting('app.seller_scope', true) = '{ADMIN_SCOPE}'
                     OR user_name = current_setting('app.seller_scope', true)
+                    OR EXISTS (
+                        SELECT 1
+                        FROM lead_members membership
+                        JOIN users member ON member.id = membership.member_user_id
+                        WHERE membership.lead_user_id = NULLIF(current_setting('app.lead_user_id', true), '')::INTEGER
+                          AND member.role = 'user'
+                          AND member.approval_status = 'approved'
+                          AND member.seller_name = user_name
+                    )
                 )
                 WITH CHECK (
                     current_setting('app.seller_scope', true) = '{ADMIN_SCOPE}'
@@ -205,6 +268,15 @@ def ensure_rbac_schema(db):
             USING (
                 current_setting('app.seller_scope', true) = '{ADMIN_SCOPE}'
                 OR seller_name = current_setting('app.seller_scope', true)
+                OR EXISTS (
+                    SELECT 1
+                    FROM lead_members membership
+                    JOIN users member ON member.id = membership.member_user_id
+                    WHERE membership.lead_user_id = NULLIF(current_setting('app.lead_user_id', true), '')::INTEGER
+                      AND member.role = 'user'
+                      AND member.approval_status = 'approved'
+                      AND member.seller_name = seller_name
+                )
             )
             WITH CHECK (
                 current_setting('app.seller_scope', true) = '{ADMIN_SCOPE}'
@@ -309,6 +381,36 @@ def _alert_seller_name(alert, fallback_seller=None):
     return seller_name or "__unassigned__"
 
 
+def alert_deadline(first_seen_at):
+    if first_seen_at is None:
+        return None
+    if first_seen_at.tzinfo is None:
+        first_seen_at = first_seen_at.replace(tzinfo=timezone.utc)
+    return first_seen_at + timedelta(hours=ALERT_SLA_HOURS)
+
+
+def alert_is_overdue(status, deadline_at, now=None):
+    if status != "active" or deadline_at is None:
+        return False
+    if deadline_at.tzinfo is None:
+        deadline_at = deadline_at.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now >= deadline_at
+
+
+def normalize_alert_handling_note(status, note):
+    if status == "active":
+        return None
+    value = str(note or "").strip()
+    if not value:
+        raise ValueError("A note is required when resolving or dismissing an alert")
+    if len(value) > MAX_ALERT_NOTE_LENGTH:
+        raise ValueError(f"Alert note must be at most {MAX_ALERT_NOTE_LENGTH} characters")
+    return value
+
+
 def persist_alert_events(db, alerts, fallback_seller=None):
     """Persist detector output without resetting notification/action timestamps."""
     ensure_rbac_schema(db)
@@ -330,10 +432,10 @@ def persist_alert_events(db, alerts, fallback_seller=None):
     db.execute(text("""
         INSERT INTO alert_events (
             seller_name, alert_key, payload, occurred_on,
-            first_seen_at, last_seen_at, status_changed_at
+            first_seen_at, last_seen_at, deadline_at, status_changed_at
         ) VALUES (
             :seller_name, :alert_key, CAST(:payload AS JSONB), CAST(:occurred_on AS DATE),
-            NOW(), NOW(), NOW()
+            NOW(), NOW(), NOW() + INTERVAL '72 hours', NOW()
         )
         ON CONFLICT (seller_name, alert_key) DO UPDATE SET
             payload = EXCLUDED.payload,
@@ -347,7 +449,8 @@ def list_alert_events(db, seller_names=None, shop_name=None, creator_name=None, 
     ensure_rbac_schema(db)
     rows = db.execute(text("""
         SELECT seller_name, alert_key, payload, status, occurred_on,
-               first_seen_at, last_seen_at, status_changed_at, handled_by
+               first_seen_at, last_seen_at, deadline_at, status_changed_at,
+               handled_by, handled_at, handling_note
         FROM alert_events
         ORDER BY first_seen_at DESC
         LIMIT :limit
@@ -375,7 +478,14 @@ def list_alert_events(db, seller_names=None, shop_name=None, creator_name=None, 
         first_seen = row["first_seen_at"]
         if first_seen and first_seen.tzinfo is None:
             first_seen = first_seen.replace(tzinfo=timezone.utc)
+        deadline = row["deadline_at"] or alert_deadline(first_seen)
+        if deadline and deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=timezone.utc)
+        handled_at = row["handled_at"]
+        if handled_at and handled_at.tzinfo is None:
+            handled_at = handled_at.replace(tzinfo=timezone.utc)
         status = row["status"] or "active"
+        remaining_seconds = int((deadline - now).total_seconds()) if status == "active" and deadline else None
         payload.update({
             "alert_key": row["alert_key"],
             "seller_name": row["seller_name"],
@@ -383,18 +493,23 @@ def list_alert_events(db, seller_names=None, shop_name=None, creator_name=None, 
             "occurred_on": row["occurred_on"].isoformat() if row["occurred_on"] else None,
             "first_seen_at": first_seen.isoformat() if first_seen else None,
             "last_seen_at": row["last_seen_at"].isoformat() if row["last_seen_at"] else None,
+            "deadline_at": deadline.isoformat() if deadline else None,
             "status_changed_at": row["status_changed_at"].isoformat() if row["status_changed_at"] else None,
             "handled_by": row["handled_by"],
-            "is_overdue": bool(status == "active" and first_seen and now - first_seen >= timedelta(hours=24)),
+            "handled_at": handled_at.isoformat() if handled_at else None,
+            "handling_note": row["handling_note"],
+            "remaining_seconds": remaining_seconds,
+            "is_overdue": alert_is_overdue(status, deadline, now),
         })
         events.append(payload)
     return events
 
 
-def set_alert_event_status(db, payload, alert_key, status, seller_name=None):
+def set_alert_event_status(db, payload, alert_key, status, seller_name=None, note=None):
     ensure_rbac_schema(db)
     if status not in {"active", "resolved", "dismissed"}:
         raise ValueError("Invalid alert status")
+    handling_note = normalize_alert_handling_note(status, note)
 
     role = str((payload or {}).get("role") or "user")
     actor_seller = str((payload or {}).get("seller_name") or "").strip()
@@ -419,20 +534,33 @@ def set_alert_event_status(db, payload, alert_key, status, seller_name=None):
         UPDATE alert_events
         SET status = :status,
             status_changed_at = NOW(),
-            handled_by = CASE WHEN :status = 'active' THEN NULL ELSE :handled_by END
+            handled_by = CASE WHEN :status = 'active' THEN NULL ELSE :handled_by END,
+            handled_at = CASE WHEN :status = 'active' THEN NULL ELSE NOW() END,
+            handling_note = CASE WHEN :status = 'active' THEN NULL ELSE :handling_note END
         WHERE seller_name = :seller_name
           AND alert_key = :alert_key
+        RETURNING deadline_at, handled_by, handled_at, handling_note
     """), {
         "status": status,
         "handled_by": str((payload or {}).get("sub") or "unknown"),
+        "handling_note": handling_note,
         "seller_name": seller_name,
         "alert_key": alert_key,
-    })
-    if result.rowcount == 0:
+    }).mappings().first()
+    if not result:
         db.rollback()
         raise ValueError("Alert not found")
     db.commit()
-    return {"status": status, "alert_key": alert_key, "seller_name": seller_name}
+    return {
+        "status": status,
+        "alert_key": alert_key,
+        "seller_name": seller_name,
+        "deadline_at": result["deadline_at"].isoformat() if result["deadline_at"] else None,
+        "handled_by": result["handled_by"],
+        "handled_at": result["handled_at"].isoformat() if result["handled_at"] else None,
+        "handling_note": result["handling_note"],
+        "is_overdue": False,
+    }
 
 
 def record_audit(db, payload, action, resource_type, resource_key, details=None):

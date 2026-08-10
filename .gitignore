@@ -21,8 +21,17 @@ backups/
 *.db
 *.sqlite
 *.sqlite3
+database-backups/*.key
+database-backups/*.raw
 
 # Local imports and exported business data
 *.xlsx
 *.xls
 /test.py
+
+.vercel
+
+# Local frontend build and QA artifacts
+frontend/.codex-dist-*/
+frontend/test-results/
+*.orig
